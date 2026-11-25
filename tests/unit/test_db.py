@@ -1,0 +1,152 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from pydantic import ValidationError
+
+from huawei_monitor.db import Database
+from huawei_monitor.models import IncidentRecord, ModemSnapshot, ProbeCheck, SampleRecord
+
+
+@pytest.fixture
+async def database(tmp_path):
+    db = Database(tmp_path / "monitor.db", retention_days=90)
+    await db.initialize()
+    yield db
+
+
+def test_modem_snapshot_requires_timezone_aware_timestamp() -> None:
+    with pytest.raises(ValidationError):
+        ModemSnapshot(timestamp=datetime(2026, 1, 1), metrics={})
+
+    snapshot = ModemSnapshot(
+        timestamp=datetime(2026, 1, 1, tzinfo=UTC),
+        metrics={"rssi": -80, "available": None},
+    )
+    assert snapshot.timestamp.tzinfo == UTC
+
+
+@pytest.mark.asyncio
+async def test_round_trips_samples_and_independent_probe_checks(
+    database: Database, sample_record: SampleRecord, probe_check: ProbeCheck
+) -> None:
+    await database.save_sample(sample_record)
+    await database.save_probe(probe_check)
+
+    samples = await database.query_samples(
+        sample_record.timestamp - timedelta(seconds=1),
+        sample_record.timestamp + timedelta(seconds=1),
+        limit=10,
+        offset=0,
+    )
+    probes = await database.query_probes(
+        probe_check.timestamp - timedelta(seconds=1),
+        probe_check.timestamp + timedelta(seconds=1),
+        limit=10,
+        offset=0,
+    )
+
+    assert samples == [sample_record]
+    assert probes == [probe_check]
+
+
+@pytest.mark.asyncio
+async def test_persists_incident_recovery_time(database: Database, incident_record: IncidentRecord) -> None:
+    incident_id = await database.open_incident(incident_record)
+    recovered_at = incident_record.started_at + timedelta(minutes=3)
+
+    await database.close_incident(incident_id, recovered_at)
+    incidents = await database.query_incidents(
+        incident_record.started_at - timedelta(seconds=1),
+        recovered_at + timedelta(seconds=1),
+        limit=10,
+        offset=0,
+    )
+
+    assert len(incidents) == 1
+    assert incidents[0].id == incident_id
+    assert incidents[0].recovered_at == recovered_at
+
+
+@pytest.mark.asyncio
+async def test_queries_apply_pagination_and_validate_bounds(
+    database: Database, sample_record: SampleRecord
+) -> None:
+    for offset_seconds in range(3):
+        await database.save_sample(
+            sample_record.model_copy(
+                update={
+                    "timestamp": sample_record.timestamp + timedelta(seconds=offset_seconds)
+                }
+            )
+        )
+    start = sample_record.timestamp - timedelta(seconds=1)
+    end = sample_record.timestamp + timedelta(seconds=5)
+
+    page = await database.query_samples(start, end, limit=1, offset=1)
+
+    assert len(page) == 1
+    assert page[0].timestamp == sample_record.timestamp + timedelta(seconds=1)
+    with pytest.raises(ValueError):
+        await database.query_samples(start, end, limit=1001, offset=0)
+    with pytest.raises(ValueError):
+        await database.query_samples(start, end, limit=10, offset=-1)
+
+
+@pytest.mark.asyncio
+async def test_summary_counts_records_in_range(
+    database: Database,
+    sample_record: SampleRecord,
+    probe_check: ProbeCheck,
+    incident_record: IncidentRecord,
+) -> None:
+    await database.save_sample(sample_record)
+    await database.save_probe(probe_check)
+    await database.open_incident(incident_record)
+    start = min(sample_record.timestamp, probe_check.timestamp, incident_record.started_at)
+    end = max(sample_record.timestamp, probe_check.timestamp, incident_record.started_at) + timedelta(
+        seconds=1
+    )
+
+    summary = await database.query_summary(start, end)
+
+    assert summary == {
+        "sample_count": 1,
+        "probe_count": 1,
+        "incident_count": 1,
+        "open_incident_count": 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_pruning_removes_old_records_but_keeps_open_incidents(database: Database) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    old = now - timedelta(days=100)
+    cutoff = now - timedelta(days=90)
+    await database.save_sample(
+        SampleRecord(timestamp=old, metrics={"rssi": -80}, modem_reachable=True)
+    )
+    await database.save_probe(
+        ProbeCheck(timestamp=old, name="old", success=False, error="timeout")
+    )
+    completed_id = await database.open_incident(
+        IncidentRecord(
+            started_at=old,
+            recovered_at=old + timedelta(minutes=1),
+            incident_type="internet",
+        )
+    )
+    open_id = await database.open_incident(
+        IncidentRecord(started_at=old, incident_type="modem")
+    )
+
+    assert await database.query_samples(old, now + timedelta(seconds=1), 10, 0) == []
+    assert await database.query_probes(old, now + timedelta(seconds=1), 10, 0) == []
+
+    deleted = await database.prune_before(cutoff)
+
+    assert deleted == {"samples": 1, "probes": 1, "incidents": 1}
+    assert await database.query_samples(old, now + timedelta(seconds=1), 10, 0) == []
+    assert await database.query_probes(old, now + timedelta(seconds=1), 10, 0) == []
+    incidents = await database.query_incidents(old, now + timedelta(seconds=1), 10, 0)
+    assert [incident.id for incident in incidents] == [open_id]
+    assert completed_id != open_id
