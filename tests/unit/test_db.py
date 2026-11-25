@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -47,6 +48,50 @@ async def test_round_trips_samples_and_independent_probe_checks(
 
     assert samples == [sample_record]
     assert probes == [probe_check]
+
+
+@pytest.mark.asyncio
+async def test_probe_errors_are_sanitized_before_persistence(database: Database) -> None:
+    timestamp = datetime.now(UTC)
+    sensitive_error = (
+        "ConnectError: https://alice:pass-123@probe.example/check"
+        "?token=query-token-456&sig=query-signature-789 response body=detail-abc"
+    )
+    check = ProbeCheck(
+        timestamp=timestamp,
+        name="credentialed-probe",
+        success=False,
+        error=sensitive_error,
+    )
+    assert check.error == "probe failed"
+    check = check.model_copy(update={"error": sensitive_error})
+
+    await database.save_probe(check)
+    probes = await database.query_probes(
+        timestamp - timedelta(seconds=1),
+        timestamp + timedelta(seconds=1),
+        limit=10,
+        offset=0,
+    )
+
+    with sqlite3.connect(database.path) as connection:
+        persisted_error = connection.execute(
+            "SELECT error FROM probe_checks WHERE name = ?",
+            ("credentialed-probe",),
+        ).fetchone()[0]
+
+    assert probes[0].error == "probe failed"
+    assert persisted_error == "probe failed"
+    assert not any(
+        sensitive in persisted_error
+        for sensitive in (
+            "alice",
+            "pass-123",
+            "query-token-456",
+            "query-signature-789",
+            "detail-abc",
+        )
+    )
 
 
 @pytest.mark.asyncio

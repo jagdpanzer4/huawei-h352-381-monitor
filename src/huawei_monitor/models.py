@@ -9,6 +9,12 @@ def _utc_datetime(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+def sanitize_probe_error(error: str | None) -> str | None:
+    if error is None or not error.strip():
+        return None
+    return "probe failed"
+
+
 class UTCModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -38,6 +44,11 @@ class ProbeCheck(UTCModel):
     name: str
     success: bool
     error: str | None = None
+
+    @field_validator("error")
+    @classmethod
+    def remove_error_details(cls, value: str | None) -> str | None:
+        return sanitize_probe_error(value)
 
 
 class SampleRecord(UTCModel):

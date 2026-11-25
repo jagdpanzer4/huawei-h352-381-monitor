@@ -6,7 +6,12 @@ from typing import AsyncIterator
 
 import aiosqlite
 
-from huawei_monitor.models import IncidentRecord, ProbeCheck, SampleRecord
+from huawei_monitor.models import (
+    IncidentRecord,
+    ProbeCheck,
+    SampleRecord,
+    sanitize_probe_error,
+)
 
 
 def _timestamp(value: datetime) -> str:
@@ -97,7 +102,7 @@ class Database:
                     _timestamp(check.timestamp),
                     check.name,
                     int(check.success),
-                    check.error,
+                    sanitize_probe_error(check.error),
                 ),
             )
             await connection.commit()
