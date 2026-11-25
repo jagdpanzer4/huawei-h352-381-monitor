@@ -100,6 +100,33 @@ async def test_probe_errors_are_sanitized_before_persistence(database: Database)
 
 
 @pytest.mark.asyncio
+async def test_sample_read_errors_are_sanitized_before_persistence(database: Database) -> None:
+    timestamp = datetime.now(UTC)
+    sample = SampleRecord(
+        timestamp=timestamp,
+        metrics={},
+        read_errors={
+            "device.signal": "timeout at http://admin:secret@router/private",
+            "device.information": "not supported",
+        },
+        modem_reachable=False,
+    )
+
+    await database.save_sample(sample)
+    samples = await database.query_samples(
+        timestamp - timedelta(seconds=1),
+        timestamp + timedelta(seconds=1),
+        limit=10,
+        offset=0,
+    )
+
+    assert samples[0].read_errors == {
+        "device.signal": "probe failed",
+        "device.information": "not supported",
+    }
+
+
+@pytest.mark.asyncio
 async def test_persists_incident_recovery_time(database: Database, incident_record: IncidentRecord) -> None:
     incident_id = await database.open_incident(incident_record)
     recovered_at = incident_record.started_at + timedelta(minutes=3)

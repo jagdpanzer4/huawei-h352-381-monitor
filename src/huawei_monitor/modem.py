@@ -3,7 +3,11 @@ from datetime import UTC, datetime
 
 from huawei_lte_api.Client import Client
 from huawei_lte_api.Connection import Connection
-from huawei_lte_api.exceptions import ResponseErrorNotSupportedException
+from huawei_lte_api.exceptions import (
+    ResponseErrorException,
+    ResponseErrorNotSupportedException,
+)
+from requests.exceptions import RequestException
 
 from huawei_monitor.models import ModemSnapshot
 
@@ -55,7 +59,7 @@ class ModemReader:
                     _add_metrics(metrics, namespace, response)
                 except ResponseErrorNotSupportedException:
                     read_errors[namespace] = "not supported"
-                except Exception:
+                except (RequestException, ResponseErrorException, TimeoutError):
                     read_errors[namespace] = "probe failed"
 
         return ModemSnapshot(

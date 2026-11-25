@@ -78,6 +78,11 @@ class Database:
             )
 
     async def save_sample(self, sample: SampleRecord) -> None:
+        read_errors = {
+            key: "not supported" if error == "not supported" else "probe failed"
+            for key, error in sample.read_errors.items()
+            if error
+        }
         async with self._connect() as connection:
             await connection.execute(
                 """
@@ -87,7 +92,7 @@ class Database:
                 (
                     _timestamp(sample.timestamp),
                     json.dumps(sample.metrics, allow_nan=False),
-                    json.dumps(sample.read_errors, allow_nan=False),
+                    json.dumps(read_errors, allow_nan=False),
                     int(sample.modem_reachable),
                 ),
             )

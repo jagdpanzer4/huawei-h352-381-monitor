@@ -108,3 +108,18 @@ def test_authentication_and_timeout_failures_are_explicit_and_sanitized(
     assert "timed out" not in repr(snapshot)
     assert "device.information.DeviceName" not in snapshot.metrics
     assert snapshot.metrics
+
+
+def test_unexpected_reader_failure_is_not_hidden_as_a_partial_snapshot() -> None:
+    client = make_client()
+
+    def unexpected() -> dict[str, object]:
+        raise ValueError("unexpected response shape")
+
+    client.device.signal = unexpected
+    with (
+        patch("huawei_monitor.modem.Connection"),
+        patch("huawei_monitor.modem.Client", return_value=client),
+    ):
+        with pytest.raises(ValueError, match="unexpected response shape"):
+            ModemReader("http://router", "user", "secret").read()

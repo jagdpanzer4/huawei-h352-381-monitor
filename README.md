@@ -18,6 +18,13 @@ record retention is 90 days. `DATABASE_PATH` must be a persistent file path;
 SQLite's `:memory:` path is not supported. Keep `.env` and the SQLite database
 private.
 
+Collection runs modem reads and the two independent HTTPS probes on separate
+loops. An internet incident opens after both probes fail on three consecutive
+15-second cycles; its start time is recorded at the first failed cycle and it
+recovers when either probe succeeds. Probe outcomes and modem samples are
+stored independently, and retention pruning runs once per day while preserving
+open incidents.
+
 ## Verify modem compatibility
 
 H352-381 compatibility has not been verified against a physical modem. Before

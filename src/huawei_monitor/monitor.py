@@ -1,0 +1,230 @@
+import asyncio
+import logging
+import traceback
+from datetime import UTC, datetime, timedelta
+from typing import Awaitable, Callable
+
+import httpx
+from pydantic import AnyHttpUrl
+from huawei_lte_api.exceptions import (
+    LoginErrorAlreadyLoginException,
+    LoginErrorInvalidCredentialsException,
+    LoginErrorUsernamePasswordModifyException,
+    LoginErrorUsernamePasswordOverrunException,
+    ResponseErrorLoginCsrfException,
+    ResponseErrorLoginRequiredException,
+    ResponseErrorNotSupportedException,
+)
+from requests.exceptions import RequestException
+
+from huawei_monitor.config import Settings
+from huawei_monitor.db import Database
+from huawei_monitor.models import ModemSnapshot, ProbeCheck, SampleRecord
+from huawei_monitor.modem import ModemReader
+from huawei_monitor.probes import OutageDetector, _probe_name, run_probe
+
+
+_LOGGER = logging.getLogger(__name__)
+_EXPECTED_MODEM_FAILURES = (
+    RequestException,
+    TimeoutError,
+    LoginErrorAlreadyLoginException,
+    LoginErrorInvalidCredentialsException,
+    LoginErrorUsernamePasswordModifyException,
+    LoginErrorUsernamePasswordOverrunException,
+    ResponseErrorLoginCsrfException,
+    ResponseErrorLoginRequiredException,
+    ResponseErrorNotSupportedException,
+)
+_RETENTION_INTERVAL_SECONDS = 24 * 60 * 60
+
+
+def _log_unexpected_failure(operation: str, error: Exception) -> None:
+    stack = "".join(traceback.format_tb(error.__traceback__))
+    _LOGGER.error("Unexpected %s failure\n%s", operation, stack)
+
+
+def _safe_read_errors(read_errors: dict[str, str]) -> dict[str, str]:
+    return {
+        key: "not supported" if error == "not supported" else "probe failed"
+        for key, error in read_errors.items()
+        if error
+    }
+
+
+class Monitor:
+    def __init__(
+        self,
+        settings: Settings,
+        database: Database,
+        modem_reader: ModemReader | None = None,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self.settings = settings
+        self.database = database
+        self.modem_reader = modem_reader or ModemReader(
+            str(settings.modem_url), settings.modem_username, settings.modem_password
+        )
+        self.http_client = http_client
+        self.outage_detector = OutageDetector(database)
+        self._health_issues: set[str] = set()
+
+    @property
+    def health_state(self) -> str:
+        return "degraded" if self._health_issues else "healthy"
+
+    def _mark_degraded(self, component: str) -> None:
+        self._health_issues.add(component)
+
+    def _mark_healthy(self, component: str) -> None:
+        self._health_issues.discard(component)
+
+    async def run_modem_poll(self) -> SampleRecord:
+        try:
+            snapshot = await asyncio.to_thread(self.modem_reader.read)
+        except _EXPECTED_MODEM_FAILURES as error:
+            self._mark_degraded("modem")
+            read_errors = {
+                "modem": (
+                    "not supported"
+                    if isinstance(error, ResponseErrorNotSupportedException)
+                    else "probe failed"
+                )
+            }
+            sample = SampleRecord(
+                timestamp=datetime.now(UTC),
+                metrics={},
+                read_errors=read_errors,
+                modem_reachable=isinstance(error, ResponseErrorNotSupportedException),
+            )
+        except Exception as error:
+            _log_unexpected_failure("modem poll", error)
+            self._mark_degraded("modem")
+            sample = SampleRecord(
+                timestamp=datetime.now(UTC),
+                metrics={},
+                read_errors={"modem": "probe failed"},
+                modem_reachable=False,
+            )
+        else:
+            safe_errors = _safe_read_errors(snapshot.read_errors)
+            reachable = bool(snapshot.metrics) or (
+                bool(safe_errors)
+                and all(error == "not supported" for error in safe_errors.values())
+            )
+            if safe_errors or not reachable:
+                self._mark_degraded("modem")
+            else:
+                self._mark_healthy("modem")
+            sample = SampleRecord(
+                timestamp=snapshot.timestamp,
+                metrics=snapshot.metrics,
+                read_errors=safe_errors,
+                modem_reachable=reachable,
+            )
+
+        try:
+            await self.database.save_sample(sample)
+        except Exception as error:
+            _log_unexpected_failure("sample persistence", error)
+            self._mark_degraded("database")
+            raise
+        self._mark_healthy("database")
+        return sample
+
+    async def run_probe_cycle(self) -> list[ProbeCheck]:
+        checked_at = datetime.now(UTC)
+        unexpected_failure = False
+
+        async def check(client: httpx.AsyncClient, url: AnyHttpUrl) -> ProbeCheck:
+            nonlocal unexpected_failure
+            try:
+                return await run_probe(client, url, checked_at)
+            except Exception as error:
+                unexpected_failure = True
+                _log_unexpected_failure("connectivity probe", error)
+                self._mark_degraded("probe")
+                return ProbeCheck(
+                    timestamp=checked_at,
+                    name=_probe_name(str(url)),
+                    success=False,
+                    error="unexpected probe failure",
+                )
+
+        if self.http_client is None:
+            async with httpx.AsyncClient() as client:
+                checks = await asyncio.gather(
+                    *(check(client, url) for url in self.settings.probe_urls)
+                )
+        else:
+            checks = await asyncio.gather(
+                *(check(self.http_client, url) for url in self.settings.probe_urls)
+            )
+
+        try:
+            for result in checks:
+                await self.database.save_probe(result)
+            await self.outage_detector.observe(checks)
+        except Exception as error:
+            _log_unexpected_failure("probe persistence", error)
+            self._mark_degraded("database")
+            raise
+        self._mark_healthy("database")
+
+        if unexpected_failure or not any(check.success for check in checks):
+            self._mark_degraded("probe")
+        else:
+            self._mark_healthy("probe")
+        return checks
+
+    async def run_retention_prune(self, now: datetime | None = None) -> dict[str, int]:
+        current_time = now or datetime.now(UTC)
+        cutoff = current_time - timedelta(days=self.settings.retention_days)
+        try:
+            deleted = await self.database.prune_before(cutoff)
+        except Exception as error:
+            _log_unexpected_failure("retention pruning", error)
+            self._mark_degraded("database")
+            raise
+        self._mark_healthy("database")
+        return deleted
+
+    async def _periodic_loop(
+        self, interval: int, operation: Callable[[], Awaitable[object]], name: str
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        next_run = loop.time()
+        while True:
+            try:
+                await operation()
+            except Exception as error:
+                _log_unexpected_failure(name, error)
+                self._mark_degraded(name)
+
+            next_run += interval
+            delay = next_run - loop.time()
+            if delay <= 0:
+                next_run = loop.time() + interval
+                delay = interval
+            await asyncio.sleep(delay)
+
+    async def modem_poll_loop(self) -> None:
+        await self._periodic_loop(
+            self.settings.sample_interval_seconds, self.run_modem_poll, "modem poll"
+        )
+
+    async def probe_loop(self) -> None:
+        await self._periodic_loop(
+            self.settings.probe_interval_seconds, self.run_probe_cycle, "probe cycle"
+        )
+
+    async def retention_loop(self) -> None:
+        await self._periodic_loop(
+            _RETENTION_INTERVAL_SECONDS, self.run_retention_prune, "retention pruning"
+        )
+
+    async def run(self) -> None:
+        await self.database.initialize()
+        await asyncio.gather(
+            self.modem_poll_loop(), self.probe_loop(), self.retention_loop()
+        )
