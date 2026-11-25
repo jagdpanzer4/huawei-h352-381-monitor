@@ -120,3 +120,36 @@ Follow-up fix commit:
 
 - `409849f4433f0579bb6ec715e2b22e6d6846ecab`
 - `fix: sanitize persisted probe errors`
+
+## Follow-up fix: reject in-memory SQLite paths
+
+`Settings` now rejects `DATABASE_PATH=:memory:` during validation, and
+`Database` independently rejects `:memory:` at construction because each
+operation uses a separate SQLite connection. The README now documents that a
+persistent file path is required. Focused configuration and DB tests cover
+both rejection points.
+
+### Regression-test RED
+
+Before the fix:
+
+```text
+$ python3 -m pytest tests/unit/test_config.py tests/unit/test_db.py -q
+..F...F......                                                            [100%]
+2 failed, 11 passed in 0.15s
+```
+
+### Focused verification GREEN
+
+After the fix:
+
+```text
+$ python3 -m pytest tests/unit/test_config.py tests/unit/test_db.py -q
+.............                                                            [100%]
+13 passed in 0.14s
+```
+
+Follow-up fix commit:
+
+- `fdf6f7c1f3a8e9850f86fff9a8e75a6d6ebd516c`
+- `fix: reject in-memory database paths`
