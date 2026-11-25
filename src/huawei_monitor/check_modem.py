@@ -61,7 +61,7 @@ def main() -> int:
         print("Read errors:")
         for group, error in sorted(snapshot.read_errors.items()):
             print(f"- {group}: {error}")
-    return 1 if not snapshot.metrics or has_errors else 0
+    return 1 if not model_matches or not snapshot.metrics or has_errors else 0
 
 
 if __name__ == "__main__":

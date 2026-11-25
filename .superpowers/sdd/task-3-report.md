@@ -148,3 +148,21 @@ $ python3 -m pytest tests/unit/test_check_modem.py tests/unit/test_modem.py -q
 
 H352-381 compatibility remains **UNVERIFIED** because no live modem was
 available or contacted.
+
+## Reviewer follow-up: nonzero exit for unverified compatibility
+
+The checker now returns a nonzero status when no recognized model is found,
+when a different model is detected, when metrics are empty, or when read
+errors occur. It continues to print the sanitized `UNVERIFIED` compatibility
+status and supported field names. Tests cover both unknown values and a
+recognized non-H352-381 model.
+
+Exact focused verification:
+
+```text
+$ python3 -m pytest tests/unit/test_check_modem.py tests/unit/test_modem.py -q
+........                                                                 [100%]
+8 passed in 0.10s
+```
+
+Live H352-381 compatibility remains **UNVERIFIED**; no modem was contacted.

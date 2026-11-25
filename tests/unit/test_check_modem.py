@@ -75,6 +75,27 @@ def test_checker_does_not_infer_model_from_non_model_values(
         result = main()
 
     output = capsys.readouterr().out
-    assert result == 0
+    assert result == 1
     assert "Detected model: unknown" in output
+    assert "H352-381 compatibility: UNVERIFIED" in output
+
+
+def test_checker_exits_nonzero_for_a_different_recognized_model(
+    monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("MODEM_URL", "http://router")
+    snapshot = ModemSnapshot(
+        timestamp=datetime.now(UTC),
+        metrics={"device.information.DeviceName": "B310s-22"},
+    )
+
+    with patch(
+        "huawei_monitor.check_modem.ModemReader"
+    ) as reader_class:
+        reader_class.return_value.read.return_value = snapshot
+        result = main()
+
+    output = capsys.readouterr().out
+    assert result == 1
+    assert "Detected model: B310s-22" in output
     assert "H352-381 compatibility: UNVERIFIED" in output
