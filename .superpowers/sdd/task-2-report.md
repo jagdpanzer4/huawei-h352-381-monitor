@@ -82,3 +82,41 @@ retention filtering, and the open-incident pruning exception. No credentials
 or API tokens are stored. No known implementation concerns remain. Automated
 verification ran on Python 3.13.7; Python 3.12 itself was not available in the
 worktree environment.
+
+## Follow-up fix: probe error sanitization
+
+Probe error strings are now reduced to the fixed, non-sensitive message
+`probe failed` by `ProbeCheck` validation. `Database.save_probe` applies the
+same sanitizer at the persistence boundary as defense in depth, including for
+models modified with validation-bypassing `model_copy(update=...)`. Empty
+errors remain `None`.
+
+The regression test supplies exception text containing URL user information,
+query credentials, and response/exception details. It verifies the model value,
+queried value, and raw SQLite column contain only the generic message.
+
+### Regression-test RED
+
+Before the fix, the focused suite exposed the original exception text in the
+stored/read value:
+
+```text
+$ python3 -m pytest tests/unit/test_config.py tests/unit/test_db.py -q
+......F....                                                              [100%]
+1 failed, 10 passed in 0.18s
+```
+
+### Focused verification GREEN
+
+After the fix:
+
+```text
+$ python3 -m pytest tests/unit/test_config.py tests/unit/test_db.py -q
+...........                                                              [100%]
+11 passed in 0.13s
+```
+
+Follow-up fix commit:
+
+- `409849f4433f0579bb6ec715e2b22e6d6846ecab`
+- `fix: sanitize persisted probe errors`
