@@ -8,6 +8,7 @@ _MODEL_FIELDS = {"devicename", "model", "devicemodel", "productname", "productmo
 
 
 def _detected_model(metrics: dict[str, str | int | float | bool | None]) -> str:
+    models: dict[str, str] = {}
     for key, value in metrics.items():
         if not key.startswith("device.information.") or not isinstance(value, str):
             continue
@@ -17,16 +18,17 @@ def _detected_model(metrics: dict[str, str | int | float | bool | None]) -> str:
             if character.isalnum()
         )
         if field in _MODEL_FIELDS:
+            if "\n" in value or "\r" in value:
+                return "unknown"
             model = value.strip()
-            if (
-                not model
-                or len(model.splitlines()) != 1
-                or "\n" in model
-                or "\r" in model
-            ):
+            if not model:
                 continue
-            return model
-    return "unknown"
+            normalized = _normalize_model_identifier(model)
+            if normalized:
+                models.setdefault(normalized, model)
+    if len(models) != 1:
+        return "unknown"
+    return next(iter(models.values()))
 
 
 def _normalize_model_identifier(value: str) -> str:

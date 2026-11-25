@@ -142,6 +142,49 @@ def test_checker_rejects_multiline_model_identifier(monkeypatch, capsys) -> None
     assert "H352-381 compatibility: UNVERIFIED" in output
 
 
+def test_checker_rejects_leading_newline_model_identifier(
+    monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("MODEM_URL", "http://router")
+    snapshot = ModemSnapshot(
+        timestamp=datetime.now(UTC),
+        metrics={"device.information.DeviceName": "\nH352-381"},
+    )
+
+    with patch(
+        "huawei_monitor.check_modem.ModemReader"
+    ) as reader_class:
+        reader_class.return_value.read.return_value = snapshot
+        result = main()
+
+    output = capsys.readouterr().out
+    assert result == 1
+    assert "Detected model: unknown" in output
+    assert "H352-381 compatibility: UNVERIFIED" in output
+
+
+def test_checker_rejects_conflicting_model_fields(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("MODEM_URL", "http://router")
+    snapshot = ModemSnapshot(
+        timestamp=datetime.now(UTC),
+        metrics={
+            "device.information.DeviceName": "H352-381",
+            "device.information.Model": "B310s-22",
+        },
+    )
+
+    with patch(
+        "huawei_monitor.check_modem.ModemReader"
+    ) as reader_class:
+        reader_class.return_value.read.return_value = snapshot
+        result = main()
+
+    output = capsys.readouterr().out
+    assert result == 1
+    assert "Detected model: unknown" in output
+    assert "H352-381 compatibility: UNVERIFIED" in output
+
+
 def test_checker_accepts_exact_normalized_h352_model(monkeypatch, capsys) -> None:
     monkeypatch.setenv("MODEM_URL", "http://router")
     snapshot = ModemSnapshot(

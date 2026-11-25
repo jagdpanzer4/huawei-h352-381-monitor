@@ -200,3 +200,20 @@ $ python3 -m pytest tests/unit/test_check_modem.py tests/unit/test_modem.py -q
 ```
 
 Live H352-381 compatibility remains **UNVERIFIED**; no modem was contacted.
+
+## Reviewer follow-up: reject malformed and conflicting model fields
+
+The checker now rejects model fields containing CR/LF before trimming or
+normalization and treats multiple distinct, non-empty recognized model values
+as unknown. Regression tests cover a leading newline before `H352-381` and
+conflicting `DeviceName`/`Model` values.
+
+Exact focused verification:
+
+```text
+$ python3 -m pytest tests/unit/test_check_modem.py tests/unit/test_modem.py -q
+...............                                                          [100%]
+15 passed in 0.07s
+```
+
+Live H352-381 compatibility remains **UNVERIFIED**; no modem was contacted.
