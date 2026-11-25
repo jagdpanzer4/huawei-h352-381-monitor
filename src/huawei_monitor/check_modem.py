@@ -2,20 +2,21 @@ import os
 
 from huawei_monitor.modem import ModemReader
 
+# huawei-lte-api documents DeviceName as the product name (e.g. B310s-22).
+_MODEL_FIELDS = {"devicename", "model", "devicemodel", "productname", "productmodel"}
+
 
 def _detected_model(metrics: dict[str, str | int | float | bool | None]) -> str:
-    information = {
-        key.removeprefix("device.information."): value
-        for key, value in metrics.items()
-        if key.startswith("device.information.")
-    }
-    for name, value in information.items():
-        if isinstance(value, str) and "h352-381" in value.casefold():
+    for key, value in metrics.items():
+        if not key.startswith("device.information.") or not isinstance(value, str):
+            continue
+        field = "".join(
+            character
+            for character in key.removeprefix("device.information.").casefold()
+            if character.isalnum()
+        )
+        if field in _MODEL_FIELDS:
             return value.splitlines()[0]
-    for name, value in information.items():
-        if any(token in name.casefold() for token in ("model", "devicename")):
-            if isinstance(value, (str, int, float)):
-                return str(value).splitlines()[0]
     return "unknown"
 
 

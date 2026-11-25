@@ -52,3 +52,29 @@ def test_checker_reports_model_fields_and_sanitized_errors(
     assert "private-password" not in output
     assert "private-user" not in output
     assert "private-serial" not in output
+
+
+def test_checker_does_not_infer_model_from_non_model_values(
+    monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("MODEM_URL", "http://router")
+    snapshot = ModemSnapshot(
+        timestamp=datetime.now(UTC),
+        metrics={
+            "device.information.SerialNumber": "H352-381-private-serial",
+            "device.information.Imei": "H352-381-private-imei",
+            "device.information.WanIPAddress": "H352-381-private-address",
+            "device.information.notes": "H352-381 arbitrary text",
+        },
+    )
+
+    with patch(
+        "huawei_monitor.check_modem.ModemReader"
+    ) as reader_class:
+        reader_class.return_value.read.return_value = snapshot
+        result = main()
+
+    output = capsys.readouterr().out
+    assert result == 0
+    assert "Detected model: unknown" in output
+    assert "H352-381 compatibility: UNVERIFIED" in output

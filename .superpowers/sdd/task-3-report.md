@@ -87,3 +87,64 @@ never persisted or printed, and connection credentials are not included in
 checker output. All five reads are attempted independently, so an unsupported
 endpoint does not hide other response groups. Live H352-381 behavior remains
 the explicit limitation above.
+
+## Reviewer follow-up: constrain model identification
+
+The checker now identifies a model only from explicit `DeviceName`, `Model`,
+`DeviceModel`, `ProductName`, or `ProductModel` fields in device information.
+`DeviceName` is the documented product-name field in `huawei-lte-api`; serial,
+IMEI, IP, and other arbitrary information values are not model identifiers.
+
+The regression test first failed because a serial value containing
+`H352-381` was reported as the model:
+
+```text
+$ python3 -m pytest tests/unit/test_check_modem.py tests/unit/test_modem.py -q
+..F....                                                                  [100%]
+=================================== FAILURES ===================================
+___________ test_checker_does_not_infer_model_from_non_model_values ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x109d95010>
+capsys = <_pytest.capture.CaptureFixture object at 0x109cedf90>
+
+    def test_checker_does_not_infer_model_from_non_model_values(
+        monkeypatch, capsys
+    ) -> None:
+        monkeypatch.setenv("MODEM_URL", "http://router")
+        snapshot = ModemSnapshot(
+            timestamp=datetime.now(UTC),
+            metrics={
+                "device.information.SerialNumber": "H352-381-private-serial",
+                "device.information.Imei": "H352-381-private-imei",
+                "device.information.WanIPAddress": "H352-381-private-address",
+                "device.information.notes": "H352-381 arbitrary text",
+            },
+        )
+
+        with patch(
+            "huawei_monitor.check_modem.ModemReader"
+        ) as reader_class:
+            reader_class.return_value.read.return_value = snapshot
+            result = main()
+
+        output = capsys.readouterr().out
+        assert result == 0
+>       assert "Detected model: unknown" in output
+E       AssertionError: assert 'Detected model: unknown' in 'Detected model: H352-381-private-serial\nH352-381 compatibility: CONFIRMED for the returned read-only fields\nSupport...e.information.Imei\n- device.information.SerialNumber\n- device.information.WanIPAddress\n- device.information.notes\n'
+
+tests/unit/test_check_modem.py:79: AssertionError
+=========================== short test summary info ============================
+FAILED tests/unit/test_check_modem.py::test_checker_does_not_infer_model_from_non_model_values
+1 failed, 6 passed in 0.08s
+```
+
+After the fix, the exact focused checker/modem test run passed:
+
+```text
+$ python3 -m pytest tests/unit/test_check_modem.py tests/unit/test_modem.py -q
+.......                                                                  [100%]
+7 passed in 0.10s
+```
+
+H352-381 compatibility remains **UNVERIFIED** because no live modem was
+available or contacted.
