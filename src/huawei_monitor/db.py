@@ -130,6 +130,30 @@ class Database:
             await connection.commit()
             return int(cursor.lastrowid)
 
+    async def get_open_incident(
+        self, incident_type: str = "internet"
+    ) -> IncidentRecord | None:
+        async with self._connect() as connection:
+            cursor = await connection.execute(
+                """
+                SELECT id, started_at, recovered_at, incident_type
+                FROM incidents
+                WHERE incident_type = ? AND recovered_at IS NULL
+                ORDER BY started_at, id
+                LIMIT 1
+                """,
+                (incident_type,),
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return IncidentRecord(
+            id=row["id"],
+            started_at=_datetime(row["started_at"]),
+            recovered_at=None,
+            incident_type=row["incident_type"],
+        )
+
     async def close_incident(self, incident_id: int, recovered_at: datetime) -> None:
         async with self._connect() as connection:
             cursor = await connection.execute(

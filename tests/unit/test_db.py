@@ -145,6 +145,22 @@ async def test_persists_incident_recovery_time(database: Database, incident_reco
 
 
 @pytest.mark.asyncio
+async def test_get_open_incident_returns_only_an_unrecovered_incident(
+    database: Database, incident_record: IncidentRecord
+) -> None:
+    incident_id = await database.open_incident(incident_record)
+
+    opened = await database.get_open_incident()
+    assert opened is not None
+    assert opened.id == incident_id
+    assert opened.started_at == incident_record.started_at
+    assert opened.recovered_at is None
+
+    await database.close_incident(incident_id, incident_record.started_at + timedelta(minutes=1))
+    assert await database.get_open_incident() is None
+
+
+@pytest.mark.asyncio
 async def test_queries_apply_pagination_and_validate_bounds(
     database: Database, sample_record: SampleRecord
 ) -> None:

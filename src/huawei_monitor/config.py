@@ -31,3 +31,12 @@ class Settings(BaseSettings):
         if str(value) == ":memory:":
             raise ValueError("database_path must be a persistent file path")
         return value
+
+    @field_validator("probe_urls")
+    @classmethod
+    def require_https_probe_urls(
+        cls, value: tuple[AnyHttpUrl, AnyHttpUrl]
+    ) -> tuple[AnyHttpUrl, AnyHttpUrl]:
+        if any(url.scheme != "https" for url in value):
+            raise ValueError("both probe_urls must use HTTPS")
+        return value

@@ -44,3 +44,16 @@ def test_rejects_in_memory_database_path() -> None:
 def test_rejects_probe_url_list_unless_exactly_two(probe_urls: list[str]) -> None:
     with pytest.raises(ValidationError):
         valid_settings(probe_urls=probe_urls)
+
+
+@pytest.mark.parametrize(
+    "probe_urls",
+    [
+        ("http://one.example", "https://two.example"),
+        ("https://one.example", "http://two.example"),
+        ("ftp://one.example", "https://two.example"),
+    ],
+)
+def test_probe_urls_must_both_use_https(probe_urls: tuple[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        valid_settings(probe_urls=probe_urls)

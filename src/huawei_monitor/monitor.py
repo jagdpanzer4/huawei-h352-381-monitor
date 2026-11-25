@@ -224,7 +224,11 @@ class Monitor:
         )
 
     async def run(self) -> None:
-        await self.database.initialize()
+        await self.initialize()
         await asyncio.gather(
             self.modem_poll_loop(), self.probe_loop(), self.retention_loop()
         )
+
+    async def initialize(self) -> None:
+        await self.database.initialize()
+        await self.outage_detector.restore()

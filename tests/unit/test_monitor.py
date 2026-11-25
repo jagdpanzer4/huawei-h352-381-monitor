@@ -152,3 +152,62 @@ async def test_retention_prune_uses_configured_days_and_keeps_open_incidents(
         probe_count = connection.execute("SELECT COUNT(*) FROM probe_checks").fetchone()[0]
     assert sample_count == 0
     assert probe_count == 0
+
+
+@pytest.mark.asyncio
+async def test_restart_restores_open_incident_and_recovery_closes_original(
+    tmp_path,
+) -> None:
+    database_path = tmp_path / "persistent-monitor.db"
+    first_database = Database(database_path)
+    await first_database.initialize()
+    statuses = {"one.example": 503, "two.example": 503}
+
+    def response(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(statuses[request.url.host], request=request)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(response)
+    ) as client:
+        first_monitor = Monitor(
+            _settings(database_path=database_path),
+            first_database,
+            http_client=client,
+        )
+        await first_monitor.initialize()
+        for _ in range(3):
+            await first_monitor.run_probe_cycle()
+
+        outage_started = datetime.now(UTC) - timedelta(minutes=1)
+        first_records = await first_database.query_incidents(
+            outage_started, datetime.now(UTC) + timedelta(minutes=1), 10, 0
+        )
+        assert len(first_records) == 1
+        original_incident_id = first_records[0].id
+        assert first_records[0].recovered_at is None
+
+        second_database = Database(database_path)
+        second_monitor = Monitor(
+            _settings(database_path=database_path),
+            second_database,
+            http_client=client,
+        )
+        await second_monitor.initialize()
+        await second_monitor.run_probe_cycle()
+
+        during_restart = await second_database.query_incidents(
+            outage_started, datetime.now(UTC) + timedelta(minutes=1), 10, 0
+        )
+        assert len(during_restart) == 1
+        assert during_restart[0].id == original_incident_id
+        assert during_restart[0].recovered_at is None
+
+        statuses["one.example"] = 204
+        recovery_checks = await second_monitor.run_probe_cycle()
+        after_recovery = await second_database.query_incidents(
+            outage_started, datetime.now(UTC) + timedelta(minutes=1), 10, 0
+        )
+
+    assert len(after_recovery) == 1
+    assert after_recovery[0].id == original_incident_id
+    assert after_recovery[0].recovered_at == recovery_checks[0].timestamp

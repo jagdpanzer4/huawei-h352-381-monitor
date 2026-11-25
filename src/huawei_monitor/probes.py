@@ -47,10 +47,22 @@ class OutageDetector:
         self._consecutive_failures = 0
         self._first_failure_at: datetime | None = None
         self._incident_id: int | None = None
+        self._restored = False
+
+    async def restore(self) -> None:
+        if self._restored:
+            return
+        incident = await self._database.get_open_incident("internet")
+        if incident is not None:
+            if incident.id is None:
+                raise RuntimeError("persisted open incident has no identifier")
+            self._incident_id = incident.id
+        self._restored = True
 
     async def observe(
         self, checks: Sequence[ProbeCheck]
     ) -> IncidentTransition | None:
+        await self.restore()
         if len(checks) != 2:
             raise ValueError("exactly two independent probe checks are required")
 
