@@ -1,0 +1,110 @@
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from huawei_lte_api.exceptions import (
+    ResponseErrorNotSupportedException,
+    ResponseErrorException,
+)
+
+from huawei_monitor.modem import ModemReader
+
+
+def make_client() -> SimpleNamespace:
+    return SimpleNamespace(
+        device=SimpleNamespace(
+            information=lambda: {
+                "DeviceName": "H352-381",
+                "SerialNumber": "private-serial",
+                "optional": None,
+            },
+            signal=lambda: {"rsrp": -82, "rsrq": -11.5},
+        ),
+        monitoring=SimpleNamespace(
+            status=lambda: {"CurrentConnectTime": 120, "TotalUpload": 7}
+        ),
+        net=SimpleNamespace(
+            net_mode=lambda: {"NetworkMode": "5G"},
+            current_plmn=lambda: {"Numeric": "00101"},
+        ),
+    )
+
+
+def test_read_flattens_available_fields_with_stable_namespaced_keys() -> None:
+    client = make_client()
+    with (
+        patch("huawei_monitor.modem.Connection") as connection_class,
+        patch("huawei_monitor.modem.Client", return_value=client) as client_class,
+    ):
+        connection_class.return_value.__enter__.return_value = (
+            connection_class.return_value
+        )
+        snapshot = ModemReader("http://router", "user", "secret").read()
+
+    connection_class.assert_called_once_with(
+        "http://router", username="user", password="secret", timeout=5
+    )
+    client_class.assert_called_once_with(connection_class.return_value)
+    assert snapshot.metrics == {
+        "device.information.DeviceName": "H352-381",
+        "device.information.SerialNumber": "private-serial",
+        "device.information.optional": None,
+        "device.signal.rsrp": -82,
+        "device.signal.rsrq": -11.5,
+        "monitoring.status.CurrentConnectTime": 120,
+        "monitoring.status.TotalUpload": 7,
+        "net.net_mode.NetworkMode": "5G",
+        "net.current_plmn.Numeric": "00101",
+    }
+    assert snapshot.read_errors == {}
+
+
+def test_unsupported_response_marks_only_its_group_unavailable() -> None:
+    client = make_client()
+
+    def unsupported() -> dict[str, object]:
+        raise ResponseErrorNotSupportedException("unsupported response", 100002)
+
+    client.device.signal = unsupported
+    with (
+        patch("huawei_monitor.modem.Connection"),
+        patch("huawei_monitor.modem.Client", return_value=client),
+    ):
+        snapshot = ModemReader("http://router", "user", "secret").read()
+
+    assert "device.information.DeviceName" in snapshot.metrics
+    assert "monitoring.status.CurrentConnectTime" in snapshot.metrics
+    assert "net.net_mode.NetworkMode" in snapshot.metrics
+    assert "net.current_plmn.Numeric" in snapshot.metrics
+    assert "device.signal.rsrp" not in snapshot.metrics
+    assert snapshot.read_errors == {"device.signal": "not supported"}
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ResponseErrorException("authentication failed; password=secret", 108001),
+        TimeoutError("timed out while using http://user:secret@router/private"),
+    ],
+)
+def test_authentication_and_timeout_failures_are_explicit_and_sanitized(
+    failure: Exception,
+) -> None:
+    client = make_client()
+
+    def failed() -> dict[str, object]:
+        raise failure
+
+    client.device.information = failed
+    with (
+        patch("huawei_monitor.modem.Connection"),
+        patch("huawei_monitor.modem.Client", return_value=client),
+    ):
+        snapshot = ModemReader("http://router", "user", "secret").read()
+
+    assert snapshot.read_errors["device.information"] == "probe failed"
+    assert "secret" not in repr(snapshot)
+    assert "authentication failed" not in repr(snapshot)
+    assert "timed out" not in repr(snapshot)
+    assert "device.information.DeviceName" not in snapshot.metrics
+    assert snapshot.metrics

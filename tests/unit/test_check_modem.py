@@ -1,0 +1,54 @@
+from datetime import UTC, datetime
+from unittest.mock import patch
+
+from huawei_monitor.check_modem import main
+from huawei_monitor.models import ModemSnapshot
+
+
+def test_checker_requires_explicit_url_without_attempting_a_connection(
+    monkeypatch, capsys
+) -> None:
+    monkeypatch.delenv("MODEM_URL", raising=False)
+
+    with patch("huawei_monitor.check_modem.ModemReader") as reader:
+        result = main()
+
+    assert result == 2
+    reader.assert_not_called()
+    assert "no modem connection was attempted" in capsys.readouterr().out
+
+
+def test_checker_reports_model_fields_and_sanitized_errors(
+    monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("MODEM_URL", "http://router")
+    monkeypatch.setenv("MODEM_USERNAME", "private-user")
+    monkeypatch.setenv("MODEM_PASSWORD", "private-password")
+    snapshot = ModemSnapshot(
+        timestamp=datetime.now(UTC),
+        metrics={
+            "device.information.DeviceName": "H352-381",
+            "device.information.SerialNumber": "private-serial",
+            "device.signal.rsrp": -82,
+        },
+        read_errors={"net.current_plmn": "probe failed"},
+    )
+
+    with patch(
+        "huawei_monitor.check_modem.ModemReader"
+    ) as reader_class:
+        reader_class.return_value.read.return_value = snapshot
+        result = main()
+
+    output = capsys.readouterr().out
+    assert result == 1
+    reader_class.assert_called_once_with(
+        "http://router", "private-user", "private-password"
+    )
+    assert "Detected model: H352-381" in output
+    assert "H352-381 compatibility: PARTIAL" in output
+    assert "- device.signal.rsrp" in output
+    assert "- net.current_plmn: probe failed" in output
+    assert "private-password" not in output
+    assert "private-user" not in output
+    assert "private-serial" not in output
