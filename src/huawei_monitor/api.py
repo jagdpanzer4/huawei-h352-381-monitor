@@ -1,0 +1,377 @@
+import asyncio
+import csv
+import io
+import json
+import re
+import secrets
+from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, ConfigDict
+
+from huawei_monitor.config import Settings
+from huawei_monitor.db import Database
+from huawei_monitor.models import IncidentRecord, ProbeCheck, SampleRecord
+from huawei_monitor.monitor import Monitor
+
+
+MetricValue = str | int | float | bool | None
+_METRIC_FIELD = re.compile(
+    r"(?:device\.information|device\.signal|monitoring\.status|"
+    r"net\.net_mode|net\.current_plmn)(?:\.[A-Za-z0-9_]+)+\Z"
+)
+
+
+class APIModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class StatusResponse(APIModel):
+    modem_reachable: bool | None
+    internet_available: bool | None
+    last_sample_at: datetime | None
+    metrics: dict[str, MetricValue]
+
+
+class SampleResponse(APIModel):
+    timestamp: datetime
+    modem_reachable: bool
+    metrics: dict[str, MetricValue]
+
+
+class SamplesPage(APIModel):
+    items: list[SampleResponse]
+    limit: int
+    offset: int
+
+
+class IncidentResponse(APIModel):
+    id: int | None
+    started_at: datetime
+    recovered_at: datetime | None
+    incident_type: str
+
+
+class IncidentsPage(APIModel):
+    items: list[IncidentResponse]
+    limit: int
+    offset: int
+
+
+class SummaryResponse(APIModel):
+    sample_count: int
+    probe_count: int
+    incident_count: int
+    open_incident_count: int
+
+
+class HealthResponse(APIModel):
+    status: Literal["healthy", "degraded"]
+    collector: Literal["healthy", "degraded"]
+
+
+def _authenticated_request(
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    expected = request.app.state.settings.api_token
+    supplied = ""
+    if authorization is not None:
+        scheme, separator, credentials = authorization.partition(" ")
+        if separator and scheme.lower() == "bearer":
+            supplied = credentials
+    if not secrets.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+def _validate_bounds(
+    start: datetime, end: datetime, retention_days: int
+) -> tuple[datetime, datetime]:
+    for value in (start, end):
+        if value.tzinfo is None or value.utcoffset() != timedelta(0):
+            raise HTTPException(
+                status_code=422,
+                detail="start and end must be UTC ISO-8601 timestamps",
+            )
+    start = start.astimezone(UTC)
+    end = end.astimezone(UTC)
+    now = datetime.now(UTC)
+    if start >= end:
+        raise HTTPException(status_code=422, detail="start must be before end")
+    if start < now - timedelta(days=retention_days) or end > now:
+        raise HTTPException(
+            status_code=422,
+            detail="date range must be within the retained period and not in the future",
+        )
+    return start, end
+
+
+def _parse_fields(fields: str | None) -> set[str] | None:
+    if fields is None:
+        return None
+    requested = [field.strip() for field in fields.split(",")]
+    if not requested or len(requested) > 100 or any(not field for field in requested):
+        raise HTTPException(status_code=422, detail="invalid metric fields")
+    if any(_METRIC_FIELD.fullmatch(field) is None for field in requested):
+        raise HTTPException(status_code=422, detail="invalid metric fields")
+    return set(requested)
+
+
+def _safe_text(value: str, settings: Settings) -> str:
+    secrets_to_redact = tuple(
+        secret for secret in (settings.api_token, settings.modem_password) if secret
+    )
+    return "[redacted]" if any(secret in value for secret in secrets_to_redact) else value
+
+
+def _safe_metrics(
+    metrics: dict[str, MetricValue], settings: Settings
+) -> dict[str, MetricValue]:
+    secrets_to_redact = tuple(
+        secret for secret in (settings.api_token, settings.modem_password) if secret
+    )
+    sensitive_names = (
+        "password",
+        "passphrase",
+        "credential",
+        "api_token",
+        "token",
+        "secret",
+    )
+    return {
+        name: value
+        for name, value in metrics.items()
+        if _METRIC_FIELD.fullmatch(name) is not None
+        and not any(sensitive in name.lower() for sensitive in sensitive_names)
+        and not any(secret in name for secret in secrets_to_redact)
+        and not (
+            isinstance(value, str)
+            and any(secret in value for secret in secrets_to_redact)
+        )
+    }
+
+
+def _sample_response(
+    sample: SampleRecord, fields: set[str] | None, settings: Settings
+) -> SampleResponse:
+    metrics = _safe_metrics(sample.metrics, settings)
+    if fields is not None:
+        metrics = {name: value for name, value in metrics.items() if name in fields}
+    return SampleResponse(
+        timestamp=sample.timestamp,
+        modem_reachable=sample.modem_reachable,
+        metrics=metrics,
+    )
+
+
+def _incident_response(
+    incident: IncidentRecord, settings: Settings
+) -> IncidentResponse:
+    return IncidentResponse(
+        id=incident.id,
+        started_at=incident.started_at,
+        recovered_at=incident.recovered_at,
+        incident_type=_safe_text(incident.incident_type, settings),
+    )
+
+
+async def _all_samples(
+    database: Database, start: datetime, end: datetime
+) -> list[SampleRecord]:
+    rows: list[SampleRecord] = []
+    offset = 0
+    while True:
+        page = await database.query_samples(start, end, limit=1000, offset=offset)
+        rows.extend(page)
+        if len(page) < 1000:
+            return rows
+        offset += len(page)
+
+
+async def _all_incidents(
+    database: Database, start: datetime, end: datetime
+) -> list[IncidentRecord]:
+    rows: list[IncidentRecord] = []
+    offset = 0
+    while True:
+        page = await database.query_incidents(start, end, limit=1000, offset=offset)
+        rows.extend(page)
+        if len(page) < 1000:
+            return rows
+        offset += len(page)
+
+
+def _csv_response(
+    kind: str,
+    rows: list[SampleRecord] | list[IncidentRecord],
+    fields: set[str] | None,
+    settings: Settings,
+) -> Response:
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, lineterminator="\r\n")
+    if kind == "samples":
+        writer.writerow(("timestamp", "modem_reachable", "metrics"))
+        for sample in rows:
+            metrics = _safe_metrics(sample.metrics, settings)
+            if fields is not None:
+                metrics = {name: value for name, value in metrics.items() if name in fields}
+            writer.writerow(
+                (
+                    sample.timestamp.isoformat(),
+                    sample.modem_reachable,
+                    json.dumps(metrics, ensure_ascii=False, allow_nan=False, sort_keys=True),
+                )
+            )
+        filename = "samples.csv"
+    else:
+        writer.writerow(("id", "started_at", "recovered_at", "incident_type"))
+        for incident in rows:
+            writer.writerow(
+                (
+                    incident.id,
+                    incident.started_at.isoformat(),
+                    incident.recovered_at.isoformat() if incident.recovered_at else "",
+                    _safe_text(incident.incident_type, settings),
+                )
+            )
+        filename = "incidents.csv"
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def create_app(
+    settings: Settings | None = None,
+    database: Database | None = None,
+    monitor: Monitor | None = None,
+) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.settings = settings or Settings()
+        app.state.database = database or Database(
+            app.state.settings.database_path,
+            retention_days=app.state.settings.retention_days,
+        )
+        app.state.monitor = monitor or Monitor(app.state.settings, app.state.database)
+        await app.state.monitor.initialize()
+        app.state.monitor_task = asyncio.create_task(app.state.monitor.run())
+        try:
+            yield
+        finally:
+            app.state.monitor_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await app.state.monitor_task
+
+    app = FastAPI(title="Huawei Monitor API", version="1.0.0", lifespan=lifespan)
+    router = APIRouter()
+
+    @router.get("/healthz", response_model=HealthResponse)
+    async def healthz(request: Request) -> HealthResponse:
+        monitor_state = request.app.state.monitor.health_state
+        task = request.app.state.monitor_task
+        collector = "healthy" if monitor_state == "healthy" and not task.done() else "degraded"
+        return HealthResponse(status=collector, collector=collector)
+
+    @router.get("/api/v1/status", response_model=StatusResponse)
+    async def status(
+        request: Request, _: None = Depends(_authenticated_request)
+    ) -> StatusResponse:
+        sample = await request.app.state.database.get_latest_sample()
+        probes: list[ProbeCheck] = await request.app.state.database.get_latest_probes()
+        return StatusResponse(
+            modem_reachable=sample.modem_reachable if sample else None,
+            internet_available=any(probe.success for probe in probes) if probes else None,
+            last_sample_at=sample.timestamp if sample else None,
+            metrics=_safe_metrics(sample.metrics, request.app.state.settings) if sample else {},
+        )
+
+    @router.get("/api/v1/incidents", response_model=IncidentsPage)
+    async def incidents(
+        request: Request,
+        start: datetime,
+        end: datetime,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        _: None = Depends(_authenticated_request),
+    ) -> IncidentsPage:
+        start, end = _validate_bounds(
+            start, end, request.app.state.settings.retention_days
+        )
+        rows = await request.app.state.database.query_incidents(start, end, limit, offset)
+        return IncidentsPage(
+            items=[
+                _incident_response(incident, request.app.state.settings)
+                for incident in rows
+            ],
+            limit=limit,
+            offset=offset,
+        )
+
+    @router.get("/api/v1/samples", response_model=SamplesPage)
+    async def samples(
+        request: Request,
+        start: datetime,
+        end: datetime,
+        fields: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        _: None = Depends(_authenticated_request),
+    ) -> SamplesPage:
+        start, end = _validate_bounds(
+            start, end, request.app.state.settings.retention_days
+        )
+        selected_fields = _parse_fields(fields)
+        rows = await request.app.state.database.query_samples(start, end, limit, offset)
+        return SamplesPage(
+            items=[
+                _sample_response(sample, selected_fields, request.app.state.settings)
+                for sample in rows
+            ],
+            limit=limit,
+            offset=offset,
+        )
+
+    @router.get("/api/v1/summary", response_model=SummaryResponse)
+    async def summary(
+        request: Request,
+        start: datetime,
+        end: datetime,
+        _: None = Depends(_authenticated_request),
+    ) -> SummaryResponse:
+        start, end = _validate_bounds(
+            start, end, request.app.state.settings.retention_days
+        )
+        return SummaryResponse(
+            **await request.app.state.database.query_summary(start, end)
+        )
+
+    @router.get("/api/v1/export.csv")
+    async def export_csv(
+        request: Request,
+        start: datetime,
+        end: datetime,
+        kind: Literal["samples", "incidents"],
+        fields: str | None = None,
+        _: None = Depends(_authenticated_request),
+    ) -> Response:
+        start, end = _validate_bounds(
+            start, end, request.app.state.settings.retention_days
+        )
+        selected_fields = _parse_fields(fields) if kind == "samples" else None
+        if kind == "samples":
+            rows = await _all_samples(request.app.state.database, start, end)
+        else:
+            rows = await _all_incidents(request.app.state.database, start, end)
+        return _csv_response(kind, rows, selected_fields, request.app.state.settings)
+
+    app.include_router(router, dependencies=[])
+    return app

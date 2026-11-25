@@ -198,6 +198,62 @@ class Database:
             for row in rows
         ]
 
+    async def get_latest_sample(self) -> SampleRecord | None:
+        retained_start = _timestamp(
+            datetime.now(UTC) - timedelta(days=self.retention_days)
+        )
+        async with self._connect() as connection:
+            cursor = await connection.execute(
+                """
+                SELECT timestamp, metrics_json, read_errors_json, modem_reachable
+                FROM samples
+                WHERE timestamp >= ?
+                ORDER BY timestamp DESC, id DESC
+                LIMIT 1
+                """,
+                (retained_start,),
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return SampleRecord(
+            timestamp=_datetime(row["timestamp"]),
+            metrics=json.loads(row["metrics_json"]),
+            read_errors=json.loads(row["read_errors_json"]),
+            modem_reachable=bool(row["modem_reachable"]),
+        )
+
+    async def get_latest_probes(self) -> list[ProbeCheck]:
+        retained_start = _timestamp(
+            datetime.now(UTC) - timedelta(days=self.retention_days)
+        )
+        async with self._connect() as connection:
+            cursor = await connection.execute(
+                """
+                SELECT timestamp, name, success, error
+                FROM probe_checks
+                WHERE timestamp >= ? AND timestamp = (
+                    SELECT timestamp
+                    FROM probe_checks
+                    WHERE timestamp >= ?
+                    ORDER BY timestamp DESC, id DESC
+                    LIMIT 1
+                )
+                ORDER BY id DESC
+                """,
+                (retained_start, retained_start),
+            )
+            rows = await cursor.fetchall()
+        return [
+            ProbeCheck(
+                timestamp=_datetime(row["timestamp"]),
+                name=row["name"],
+                success=bool(row["success"]),
+                error=row["error"],
+            )
+            for row in rows
+        ]
+
     async def query_probes(
         self, start: datetime, end: datetime, limit: int, offset: int
     ) -> list[ProbeCheck]:
