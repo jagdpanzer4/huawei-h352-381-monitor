@@ -26,6 +26,11 @@ def test_modem_snapshot_requires_timezone_aware_timestamp() -> None:
     assert snapshot.timestamp.tzinfo == UTC
 
 
+def test_database_rejects_in_memory_path() -> None:
+    with pytest.raises(ValueError, match="persistent file path"):
+        Database(":memory:")
+
+
 @pytest.mark.asyncio
 async def test_round_trips_samples_and_independent_probe_checks(
     database: Database, sample_record: SampleRecord, probe_check: ProbeCheck

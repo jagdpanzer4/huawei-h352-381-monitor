@@ -29,6 +29,8 @@ class Database:
         if retention_days <= 0:
             raise ValueError("retention_days must be positive")
         self.path = Path(path)
+        if str(self.path) == ":memory:":
+            raise ValueError("Database requires a persistent file path; ':memory:' is unsupported")
         self.retention_days = retention_days
 
     @asynccontextmanager

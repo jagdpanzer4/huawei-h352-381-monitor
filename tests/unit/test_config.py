@@ -29,6 +29,11 @@ def test_rejects_short_api_token() -> None:
         valid_settings(api_token="short")
 
 
+def test_rejects_in_memory_database_path() -> None:
+    with pytest.raises(ValidationError, match="persistent file path"):
+        valid_settings(database_path=":memory:")
+
+
 @pytest.mark.parametrize(
     "probe_urls",
     [

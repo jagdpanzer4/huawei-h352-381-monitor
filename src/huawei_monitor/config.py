@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import AnyHttpUrl, Field
+from pydantic import AnyHttpUrl, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,3 +24,10 @@ class Settings(BaseSettings):
         "https://www.google.com/generate_204",
         "https://www.cloudflare.com/",
     )
+
+    @field_validator("database_path")
+    @classmethod
+    def require_persistent_database_path(cls, value: Path) -> Path:
+        if str(value) == ":memory:":
+            raise ValueError("database_path must be a persistent file path")
+        return value

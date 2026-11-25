@@ -14,4 +14,6 @@ python -m pip install -e .
 ```
 
 The default sample interval is 60 seconds, probe interval is 15 seconds, and
-record retention is 90 days. Keep `.env` and the SQLite database private.
+record retention is 90 days. `DATABASE_PATH` must be a persistent file path;
+SQLite's `:memory:` path is not supported. Keep `.env` and the SQLite database
+private.
