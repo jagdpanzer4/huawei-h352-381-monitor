@@ -1,6 +1,8 @@
 from datetime import UTC, datetime
 from unittest.mock import patch
 
+import pytest
+
 from huawei_monitor.check_modem import main
 from huawei_monitor.models import ModemSnapshot
 
@@ -98,4 +100,66 @@ def test_checker_exits_nonzero_for_a_different_recognized_model(
     output = capsys.readouterr().out
     assert result == 1
     assert "Detected model: B310s-22" in output
+    assert "H352-381 compatibility: UNVERIFIED" in output
+
+
+def test_checker_requires_exact_h352_model_identifier(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("MODEM_URL", "http://router")
+    snapshot = ModemSnapshot(
+        timestamp=datetime.now(UTC),
+        metrics={"device.information.DeviceName": "Not H352-381"},
+    )
+
+    with patch(
+        "huawei_monitor.check_modem.ModemReader"
+    ) as reader_class:
+        reader_class.return_value.read.return_value = snapshot
+        result = main()
+
+    output = capsys.readouterr().out
+    assert result == 1
+    assert "H352-381 compatibility: UNVERIFIED" in output
+
+
+def test_checker_accepts_exact_normalized_h352_model(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("MODEM_URL", "http://router")
+    snapshot = ModemSnapshot(
+        timestamp=datetime.now(UTC),
+        metrics={
+            "device.information.DeviceName": "  h352 381  ",
+            "device.signal.rsrp": -82,
+        },
+    )
+
+    with patch(
+        "huawei_monitor.check_modem.ModemReader"
+    ) as reader_class:
+        reader_class.return_value.read.return_value = snapshot
+        result = main()
+
+    output = capsys.readouterr().out
+    assert result == 0
+    assert "Detected model: h352 381" in output
+    assert "H352-381 compatibility: CONFIRMED" in output
+
+
+@pytest.mark.parametrize("model_value", ["", "   "])
+def test_checker_treats_empty_model_as_unknown(
+    monkeypatch, capsys, model_value: str
+) -> None:
+    monkeypatch.setenv("MODEM_URL", "http://router")
+    snapshot = ModemSnapshot(
+        timestamp=datetime.now(UTC),
+        metrics={"device.information.DeviceName": model_value},
+    )
+
+    with patch(
+        "huawei_monitor.check_modem.ModemReader"
+    ) as reader_class:
+        reader_class.return_value.read.return_value = snapshot
+        result = main()
+
+    output = capsys.readouterr().out
+    assert result == 1
+    assert "Detected model: unknown" in output
     assert "H352-381 compatibility: UNVERIFIED" in output

@@ -1,4 +1,5 @@
 import os
+import re
 
 from huawei_monitor.modem import ModemReader
 
@@ -16,8 +17,14 @@ def _detected_model(metrics: dict[str, str | int | float | bool | None]) -> str:
             if character.isalnum()
         )
         if field in _MODEL_FIELDS:
-            return value.splitlines()[0]
+            model = value.strip()
+            if model:
+                return model.splitlines()[0].strip()
     return "unknown"
+
+
+def _normalize_model_identifier(value: str) -> str:
+    return re.sub(r"[\s-]+", "", value.casefold())
 
 
 def main() -> int:
@@ -40,7 +47,7 @@ def main() -> int:
         return 1
 
     model = _detected_model(snapshot.metrics)
-    model_matches = "h352-381" in model.casefold()
+    model_matches = _normalize_model_identifier(model) == "h352381"
     has_errors = bool(snapshot.read_errors)
     if model_matches and not has_errors:
         compatibility = "CONFIRMED for the returned read-only fields"

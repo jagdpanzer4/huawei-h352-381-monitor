@@ -166,3 +166,21 @@ $ python3 -m pytest tests/unit/test_check_modem.py tests/unit/test_modem.py -q
 ```
 
 Live H352-381 compatibility remains **UNVERIFIED**; no modem was contacted.
+
+## Reviewer follow-up: exact model matching and empty values
+
+H352-381 compatibility now requires an exact model identifier after case,
+whitespace, and hyphen normalization; strings that merely contain the model
+text do not match. Empty or whitespace-only recognized model values are
+treated as unknown. Mocked tests cover a negated model string, normalized
+exact match, and empty values.
+
+Exact focused verification:
+
+```text
+$ python3 -m pytest tests/unit/test_check_modem.py tests/unit/test_modem.py -q
+............                                                             [100%]
+12 passed in 0.09s
+```
+
+Live H352-381 compatibility remains **UNVERIFIED**; no modem was contacted.
