@@ -18,8 +18,14 @@ def _detected_model(metrics: dict[str, str | int | float | bool | None]) -> str:
         )
         if field in _MODEL_FIELDS:
             model = value.strip()
-            if model:
-                return model.splitlines()[0].strip()
+            if (
+                not model
+                or len(model.splitlines()) != 1
+                or "\n" in model
+                or "\r" in model
+            ):
+                continue
+            return model
     return "unknown"
 
 

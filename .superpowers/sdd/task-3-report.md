@@ -184,3 +184,19 @@ $ python3 -m pytest tests/unit/test_check_modem.py tests/unit/test_modem.py -q
 ```
 
 Live H352-381 compatibility remains **UNVERIFIED**; no modem was contacted.
+
+## Reviewer follow-up: reject multiline model identifiers
+
+The checker now rejects recognized model values containing multiple lines
+instead of truncating to their first line. A regression test verifies that
+`H352-381\nNot H352-381` is reported as unknown and exits nonzero.
+
+Exact focused verification:
+
+```text
+$ python3 -m pytest tests/unit/test_check_modem.py tests/unit/test_modem.py -q
+.............                                                             [100%]
+13 passed in 0.08s
+```
+
+Live H352-381 compatibility remains **UNVERIFIED**; no modem was contacted.
