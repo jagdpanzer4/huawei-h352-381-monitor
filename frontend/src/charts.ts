@@ -27,11 +27,42 @@ echarts.use([
   TooltipComponent,
 ]);
 
-type Point = [string, number | null];
+export type TelemetryPoint = [timestamp: string, value: number | null];
+
+type Point = TelemetryPoint;
 
 export interface ChartSeries {
   name: string;
   data: Point[];
+}
+
+export type MetricGroup = 'radio' | 'transfer';
+export type MetricDirection = 'higher' | 'lower';
+export type MetricTrend =
+  | 'strong-improvement'
+  | 'improving'
+  | 'stable'
+  | 'worsening'
+  | 'strong-degradation'
+  | 'insufficient-history';
+export type MetricLevel = 'above-typical' | 'typical' | 'below-typical';
+
+export interface TelemetryMetric {
+  key: string;
+  label: string;
+  group: MetricGroup;
+  unit: string;
+  direction: MetricDirection;
+  data: TelemetryPoint[];
+}
+
+export interface SnapshotMetric {
+  key: string;
+  label: string;
+  value: number;
+  unit: string;
+  trend: MetricTrend;
+  level: MetricLevel;
 }
 
 export interface ReachabilityLane {
@@ -47,10 +78,68 @@ export interface TimelineMarker {
 }
 
 export interface DashboardChartData {
-  radioSeries: ChartSeries[];
+  telemetryMetrics: TelemetryMetric[];
   connectivitySeries: ChartSeries[];
   markers: TimelineMarker[];
 }
+
+const telemetryDefinitions = [
+  {
+    key: 'device.signal.rsrp',
+    label: 'RSRP',
+    group: 'radio',
+    unit: 'dBm',
+    direction: 'higher',
+  },
+  {
+    key: 'device.signal.rsrq',
+    label: 'RSRQ',
+    group: 'radio',
+    unit: 'dB',
+    direction: 'higher',
+  },
+  {
+    key: 'device.signal.rssi',
+    label: 'RSSI',
+    group: 'radio',
+    unit: 'dBm',
+    direction: 'higher',
+  },
+  {
+    key: 'device.signal.sinr',
+    label: 'SINR',
+    group: 'radio',
+    unit: 'dB',
+    direction: 'higher',
+  },
+  {
+    key: 'device.signal.cqi0',
+    label: 'CQI',
+    group: 'radio',
+    unit: '',
+    direction: 'higher',
+  },
+  {
+    key: 'monitoring.traffic_statistics.CurrentDownloadRate',
+    label: 'Download',
+    group: 'transfer',
+    unit: 'bps',
+    direction: 'higher',
+  },
+  {
+    key: 'monitoring.traffic_statistics.CurrentUploadRate',
+    label: 'Upload',
+    group: 'transfer',
+    unit: 'bps',
+    direction: 'higher',
+  },
+] as const;
+
+type TelemetryDefinition = (typeof telemetryDefinitions)[number];
+const trafficRateKeys = new Set([
+  'monitoring.traffic_statistics.CurrentDownloadRate',
+  'monitoring.traffic_statistics.CurrentUploadRate',
+]);
 
 const modemReachabilityColor = '#f0a85e';
 const probeReachabilityColors = ['#52b99c', '#a58bd8', '#8cc4a5', '#9279c8'];
@@ -123,25 +212,20 @@ export function transformDashboardData(
   const orderedSamples = [...samples].sort(
     (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp),
   );
-  const signalKeys = new Set<string>();
-
-  for (const sample of orderedSamples) {
-    for (const [key, value] of Object.entries(sample.metrics)) {
-      if (key.startsWith('device.signal.') && isFiniteNumber(value)) {
-        signalKeys.add(key);
-      }
-    }
-  }
-
-  const radioSeries = [...signalKeys].sort().map((name) => ({
-    name,
-    data: orderedSamples.map(
-      (sample): Point => [
-        sample.timestamp,
-        isFiniteNumber(sample.metrics[name]) ? sample.metrics[name] : null,
-      ],
-    ),
-  }));
+  const telemetryMetrics: TelemetryMetric[] = telemetryDefinitions.flatMap(
+    (definition) => {
+      const data = orderedSamples.map(
+        (sample): TelemetryPoint => [
+          sample.timestamp,
+          parseTelemetryValue(definition, sample.metrics[definition.key]),
+        ],
+      );
+      const distinctValues = new Set(
+        data.flatMap(([, value]) => value === null ? [] : [value]),
+      );
+      return distinctValues.size < 2 ? [] : [{ ...definition, data }];
+    },
+  );
   const connectivitySeries: ChartSeries[] = [];
   if (orderedSamples.length > 0) {
     connectivitySeries.push({
@@ -210,11 +294,163 @@ export function transformDashboardData(
     (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp),
   );
 
-  return { radioSeries, connectivitySeries, markers };
+  return { telemetryMetrics, connectivitySeries, markers };
 }
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+function parseTelemetryValue(
+  definition: TelemetryDefinition,
+  value: unknown,
+): number | null {
+  let numericValue: number;
+  if (isFiniteNumber(value)) {
+    numericValue = value;
+  } else if (typeof value === 'string') {
+    const match = /^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(dBm|dB)?\s*$/.exec(value);
+    if (!match) return null;
+
+    const expectedUnit = definition.unit === 'dBm' || definition.unit === 'dB'
+      ? definition.unit
+      : undefined;
+    if (match[2] !== undefined && match[2] !== expectedUnit) return null;
+    numericValue = Number(match[1]);
+  } else {
+    return null;
+  }
+
+  if (trafficRateKeys.has(definition.key)) numericValue *= 8;
+  return Number.isFinite(numericValue) ? numericValue : null;
+}
+
+function percentile(sortedValues: number[], fraction: number): number {
+  const position = (sortedValues.length - 1) * fraction;
+  const lowerIndex = Math.floor(position);
+  const upperIndex = Math.ceil(position);
+  const interpolation = position - lowerIndex;
+  return sortedValues[lowerIndex] +
+    (sortedValues[upperIndex] - sortedValues[lowerIndex]) * interpolation;
+}
+
+function median(values: number[]): number {
+  const sortedValues = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sortedValues.length / 2);
+  return sortedValues.length % 2 === 0
+    ? (sortedValues[middle - 1] + sortedValues[middle]) / 2
+    : sortedValues[middle];
+}
+
+export function normalizeTelemetryMetric(metric: TelemetryMetric): ChartSeries {
+  const validValues = metric.data.flatMap(([, value]) =>
+    isFiniteNumber(value) ? [value] : [],
+  );
+  if (validValues.length === 0) {
+    return {
+      name: metric.label,
+      data: metric.data.map(([timestamp]) => [timestamp, null]),
+    };
+  }
+
+  const sortedValues = [...validValues].sort((left, right) => left - right);
+  let lowerBound = percentile(sortedValues, 0.05);
+  let upperBound = percentile(sortedValues, 0.95);
+  if (lowerBound === upperBound) {
+    lowerBound = sortedValues[0];
+    upperBound = sortedValues[sortedValues.length - 1];
+  }
+
+  const range = upperBound - lowerBound;
+  return {
+    name: metric.label,
+    data: metric.data.map(([timestamp, value]): TelemetryPoint => {
+      if (!isFiniteNumber(value)) return [timestamp, null];
+      const scaled = range === 0
+        ? 50
+        : Math.min(100, Math.max(0, ((value - lowerBound) / range) * 100));
+      return [
+        timestamp,
+        metric.direction === 'lower' ? 100 - scaled : scaled,
+      ];
+    }),
+  };
+}
+
+function classifyTrend(
+  values: number[],
+  direction: MetricDirection,
+): MetricTrend {
+  if (values.length < 10) return 'insufficient-history';
+
+  const recentValues = values.slice(-10);
+  const previousMedian = median(recentValues.slice(0, 5));
+  const latestMedian = median(recentValues.slice(5));
+  const adjacentDifferences = recentValues.slice(1).map(
+    (value, index) => value - recentValues[index],
+  );
+  const differenceMedian = median(adjacentDifferences);
+  const medianAbsoluteDeviation = median(
+    adjacentDifferences.map((difference) =>
+      Math.abs(difference - differenceMedian),
+    ),
+  );
+  const observedRange = Math.max(...recentValues) - Math.min(...recentValues);
+  const scale = Math.max(
+    1.4826 * medianAbsoluteDeviation,
+    observedRange / 10,
+  );
+  let delta = latestMedian - previousMedian;
+  if (delta === 0) {
+    // A repeated step at the end can be hidden by the five-sample medians.
+    const recentPairMedian = median(recentValues.slice(-2));
+    const precedingMedian = median(recentValues.slice(0, -2));
+    if (recentPairMedian !== precedingMedian) {
+      delta = recentPairMedian - precedingMedian;
+    }
+  }
+  const directionAdjustedDelta = delta *
+    (direction === 'higher' ? 1 : -1);
+  const score = scale === 0 ? 0 : directionAdjustedDelta / scale;
+
+  if (score >= 1.5) return 'strong-improvement';
+  if (score >= 0.5) return 'improving';
+  if (score > -0.5) return 'stable';
+  if (score > -1.5) return 'worsening';
+  return 'strong-degradation';
+}
+
+export function buildTelemetrySnapshot(
+  metrics: TelemetryMetric[],
+): SnapshotMetric[] {
+  return metrics.flatMap((metric) => {
+    const orderedPoints = [...metric.data]
+      .filter(([, value]) => isFiniteNumber(value))
+      .sort((left, right) => Date.parse(left[0]) - Date.parse(right[0]));
+    if (orderedPoints.length === 0) return [];
+
+    const values = orderedPoints.map(([, value]) => value as number);
+    const latestValue = values[values.length - 1];
+    const normalizedSeries = normalizeTelemetryMetric(metric).data;
+    const latestQuality = [...normalizedSeries]
+      .filter(([, value]) => isFiniteNumber(value))
+      .sort((left, right) => Date.parse(left[0]) - Date.parse(right[0]))
+      .at(-1)?.[1];
+    if (!isFiniteNumber(latestQuality)) return [];
+
+    return [{
+      key: metric.key,
+      label: metric.label,
+      value: latestValue,
+      unit: metric.unit,
+      trend: classifyTrend(values, metric.direction),
+      level: latestQuality >= 80
+        ? 'above-typical'
+        : latestQuality <= 20
+          ? 'below-typical'
+          : 'typical',
+    }];
+  });
 }
 
 const colors = ['#52d4c2', '#f0a85e', '#79a7ff', '#d08bff', '#ff7b83'];
@@ -362,16 +598,16 @@ export function renderDashboardCharts(
     renderer: 'canvas',
   });
 
-  const radioSeries: SeriesOption[] = data.radioSeries.map(
-    (series, index) => ({
-      name: series.name,
+  const radioSeries: SeriesOption[] = data.telemetryMetrics.map(
+    (metric, index) => ({
+      ...normalizeTelemetryMetric(metric),
+      name: metric.label,
       type: 'line',
       showSymbol: false,
       connectNulls: false,
       smooth: 0.18,
       lineStyle: { width: 2 },
       itemStyle: { color: colors[index % colors.length] },
-      data: series.data,
     }),
   );
   const reachabilityLanes = buildReachabilityLanes(data.connectivitySeries);
@@ -393,7 +629,7 @@ export function renderDashboardCharts(
     baseChartOptions(
       radioSeries,
       data.markers,
-      'No numeric radio telemetry for this range',
+      'No variable telemetry for this range',
     ),
   );
   connectivityChart.setOption({

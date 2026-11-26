@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildReachabilityLanes, transformDashboardData, type ChartSeries } from '../../frontend/src/charts';
+import {
+  buildReachabilityLanes,
+  buildTelemetrySnapshot,
+  normalizeTelemetryMetric,
+  transformDashboardData,
+  type ChartSeries,
+  type TelemetryMetric,
+  type TelemetryPoint,
+} from '../../frontend/src/charts';
 
 describe('transformDashboardData', () => {
   it('maps each source to a colored lane and turns failures and missing readings into gaps', () => {
@@ -79,15 +87,22 @@ describe('transformDashboardData', () => {
     expect(buildReachabilityLanes([probes[19]])[0].color).toBe(colors[19]);
   });
 
-  it('keeps missing and string-valued metrics as gaps while preserving numeric values', () => {
+  it('parses only eligible varying scalar telemetry and converts transfer rates to bits per second', () => {
     const result = transformDashboardData(
       [
         {
           timestamp: '2026-11-25T10:00:00Z',
           modem_reachable: true,
           metrics: {
-            'device.signal.rsrp': -91,
-            'device.signal.rsrq': '-12',
+            'device.signal.rsrp': '-100 dBm',
+            'device.signal.rsrq': null,
+            'device.signal.rssi': '-70 dBm',
+            'device.signal.sinr': true,
+            'device.signal.cqi0': '7',
+            'device.signal.band': 'B3',
+            'device.signal.txpower': '10 dBm / 20 dBm',
+            'monitoring.traffic_statistics.CurrentDownloadRate': '10',
+            'monitoring.traffic_statistics.CurrentUploadRate': 5,
           },
         },
         {
@@ -95,49 +110,80 @@ describe('transformDashboardData', () => {
           modem_reachable: false,
           metrics: {
             'device.signal.rsrp': null,
-            'device.signal.rsrq': -10,
+            'device.signal.rsrq': null,
+            'device.signal.rssi': '-70 dBm',
+            'device.signal.sinr': 'not numeric',
+            'device.signal.cqi0': 7,
+            'device.signal.band': 'B7',
+            'device.signal.txpower': '12 + 18',
+            'monitoring.traffic_statistics.CurrentDownloadRate': 15,
+            'monitoring.traffic_statistics.CurrentUploadRate': '7',
           },
         },
         {
           timestamp: '2026-11-25T10:10:00Z',
           modem_reachable: true,
           metrics: {
-            'device.signal.rsrp': -86,
-            'device.signal.sinr': 0,
+            'device.signal.rsrp': '-80 dBm',
+            'device.signal.rsrq': null,
+            'device.signal.rssi': null,
+            'device.signal.sinr': 'bad',
+            'device.signal.cqi0': 7,
+            'device.signal.band': 'B3',
+            'device.signal.txpower': '14 + 19',
+            'monitoring.traffic_statistics.CurrentDownloadRate': '20',
+            'monitoring.traffic_statistics.CurrentUploadRate': 10,
           },
         },
       ],
       [],
     );
 
-    expect(result.radioSeries).toEqual([
+    expect(result.telemetryMetrics).toEqual([
       {
-        name: 'device.signal.rsrp',
+        key: 'device.signal.rsrp',
+        label: 'RSRP',
+        group: 'radio',
+        unit: 'dBm',
+        direction: 'higher',
         data: [
-          ['2026-11-25T10:00:00Z', -91],
+          ['2026-11-25T10:00:00Z', -100],
           ['2026-11-25T10:05:00Z', null],
-          ['2026-11-25T10:10:00Z', -86],
+          ['2026-11-25T10:10:00Z', -80],
         ],
       },
       {
-        name: 'device.signal.rsrq',
+        key: 'monitoring.traffic_statistics.CurrentDownloadRate',
+        label: 'Download',
+        group: 'transfer',
+        unit: 'bps',
+        direction: 'higher',
         data: [
-          ['2026-11-25T10:00:00Z', null],
-          ['2026-11-25T10:05:00Z', -10],
-          ['2026-11-25T10:10:00Z', null],
+          ['2026-11-25T10:00:00Z', 80],
+          ['2026-11-25T10:05:00Z', 120],
+          ['2026-11-25T10:10:00Z', 160],
         ],
       },
       {
-        name: 'device.signal.sinr',
+        key: 'monitoring.traffic_statistics.CurrentUploadRate',
+        label: 'Upload',
+        group: 'transfer',
+        unit: 'bps',
+        direction: 'higher',
         data: [
-          ['2026-11-25T10:00:00Z', null],
-          ['2026-11-25T10:05:00Z', null],
-          ['2026-11-25T10:10:00Z', 0],
+          ['2026-11-25T10:00:00Z', 40],
+          ['2026-11-25T10:05:00Z', 56],
+          ['2026-11-25T10:10:00Z', 80],
         ],
       },
     ]);
-    expect(result.radioSeries[0].data[1][1]).toBeNull();
-    expect(result.radioSeries[0].data[1][1]).not.toBe(0);
+    expect(result.telemetryMetrics[0].data[1][1]).toBeNull();
+    expect(result.telemetryMetrics.some((metric) => metric.key === 'device.signal.rsrq')).toBe(false);
+    expect(result.telemetryMetrics.some((metric) => metric.key === 'device.signal.rssi')).toBe(false);
+    expect(result.telemetryMetrics.some((metric) => metric.key === 'device.signal.sinr')).toBe(false);
+    expect(result.telemetryMetrics.some((metric) => metric.key === 'device.signal.cqi0')).toBe(false);
+    expect(result.telemetryMetrics.some((metric) => metric.key === 'device.signal.band')).toBe(false);
+    expect(result.telemetryMetrics.some((metric) => metric.key === 'device.signal.txpower')).toBe(false);
   });
 
   it('emits distinct incident and recovery markers at their recorded times', () => {
@@ -282,5 +328,79 @@ describe('transformDashboardData', () => {
     ], 15);
     expect(result.connectivitySeries.map((series) => series.data.map((point) => point[1])))
       .toEqual([[1, 1], [1, 1]]);
+  });
+
+  it('normalizes telemetry to a relative scale while preserving gaps and reversing lower-is-better metrics', () => {
+    const metric: TelemetryMetric = {
+      key: 'device.signal.rsrp',
+      label: 'RSRP',
+      group: 'radio',
+      unit: 'dBm',
+      direction: 'higher',
+      data: [
+        ['2026-11-26T10:00:00Z', 10],
+        ['2026-11-26T10:01:00Z', null],
+        ['2026-11-26T10:02:00Z', 20],
+        ['2026-11-26T10:03:00Z', 30],
+      ],
+    };
+    expect(normalizeTelemetryMetric(metric).data.map(([, value]) => value))
+      .toEqual([0, null, 50, 100]);
+    expect(normalizeTelemetryMetric({ ...metric, direction: 'lower' }).data.map(([, value]) => value))
+      .toEqual([100, null, 50, 0]);
+  });
+
+  it('classifies trend direction using recent and preceding five-value medians', () => {
+    const trendMetric = (values: number[]): TelemetryMetric => ({
+      key: 'device.signal.rsrp',
+      label: 'RSRP',
+      group: 'radio',
+      unit: 'dBm',
+      direction: 'higher',
+      data: values.map((value, index): TelemetryPoint => [
+        new Date(Date.UTC(2026, 10, 26, 10, index)).toISOString(),
+        value,
+      ]),
+    });
+
+    expect(buildTelemetrySnapshot([
+      trendMetric([0, 0, 0, 0, 0, 0, 0, 0, 10, 10]),
+    ])[0].trend).toBe('strong-improvement');
+    expect(buildTelemetrySnapshot([
+      trendMetric([10, 10, 10, 10, 10, 10, 10, 10, 0, 0]),
+    ])[0].trend).toBe('strong-degradation');
+    expect(buildTelemetrySnapshot([{
+      ...trendMetric([0, 0, 0, 0, 0, 0, 0, 0, 10, 10]),
+      direction: 'lower',
+    }])[0].trend).toBe('strong-degradation');
+    expect(buildTelemetrySnapshot([trendMetric([0, 0, 0, 0, 0, 0, 0, 0, 10])])[0].trend)
+      .toBe('insufficient-history');
+    expect(buildTelemetrySnapshot([trendMetric(Array(10).fill(4))])[0].trend)
+      .toBe('stable');
+    expect(buildTelemetrySnapshot([trendMetric([0, 0, 0, 0, 0, 0, 0, 0, 10, 10])])[0].value)
+      .toBe(10);
+  });
+
+  it('labels relative levels at the direction-adjusted quality thresholds', () => {
+    const makeMetric = (
+      last: number,
+      direction: TelemetryMetric['direction'] = 'higher',
+    ): TelemetryMetric => ({
+      key: 'device.signal.rsrp',
+      label: 'RSRP',
+      group: 'radio',
+      unit: 'dBm',
+      direction,
+      data: [0, 0, 25, 50, 75, 100, 100, 100, last].map(
+        (value, index): TelemetryPoint => [
+          new Date(Date.UTC(2026, 10, 26, 10, index)).toISOString(),
+          value,
+        ],
+      ),
+    });
+
+    expect(buildTelemetrySnapshot([makeMetric(80)])[0].level).toBe('above-typical');
+    expect(buildTelemetrySnapshot([makeMetric(20)])[0].level).toBe('below-typical');
+    expect(buildTelemetrySnapshot([makeMetric(20, 'lower')])[0].level).toBe('above-typical');
   });
 });
