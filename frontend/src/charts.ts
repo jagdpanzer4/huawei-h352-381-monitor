@@ -384,7 +384,24 @@ export function normalizeTelemetryMetric(metric: TelemetryMetric): ChartSeries {
 
 export interface NormalizedTelemetrySeries extends ChartSeries {
   key: string;
+  color: string;
 }
+
+const colors = [
+  '#52d4c2',
+  '#f0a85e',
+  '#79a7ff',
+  '#d08bff',
+  '#ff7b83',
+  '#70d6ff',
+  '#b8e986',
+];
+const telemetryColors = new Map<string, string>(
+  telemetryDefinitions.map((definition, index): [string, string] => [
+    definition.key,
+    colors[index],
+  ]),
+);
 
 export function buildTelemetryChartSeries(
   metrics: TelemetryMetric[],
@@ -394,6 +411,7 @@ export function buildTelemetryChartSeries(
     .filter((metric) => selectedMetricKeys.has(metric.key))
     .map((metric) => ({
       key: metric.key,
+      color: telemetryColors.get(metric.key) ?? colors[0],
       name: metric.label,
       data: normalizeTelemetryMetric(metric).data,
     }));
@@ -428,7 +446,13 @@ function classifyTrend(
       Math.abs(difference - differenceMedian),
     ),
   );
-  const observedRange = Math.max(...recentValues) - Math.min(...recentValues);
+  let minimumValue = Infinity;
+  let maximumValue = -Infinity;
+  for (const value of values) {
+    minimumValue = Math.min(minimumValue, value);
+    maximumValue = Math.max(maximumValue, value);
+  }
+  const observedRange = maximumValue - minimumValue;
   const scale = Math.max(
     1.4826 * medianAbsoluteDeviation,
     observedRange / 10,
@@ -476,8 +500,6 @@ export function buildTelemetrySnapshot(
     }];
   });
 }
-
-const colors = ['#52d4c2', '#f0a85e', '#79a7ff', '#d08bff', '#ff7b83'];
 
 function localTimeLabel(value: number | string | Date): string {
   const date = value instanceof Date ? value : new Date(value);
@@ -640,7 +662,7 @@ export function renderDashboardCharts(
     const telemetrySeries: SeriesOption[] = buildTelemetryChartSeries(
       chartData.telemetryMetrics,
       selectedKeys,
-    ).map((series, index) => ({
+    ).map((series) => ({
       ...series,
       id: series.key,
       type: 'line',
@@ -648,7 +670,7 @@ export function renderDashboardCharts(
       connectNulls: false,
       smooth: 0.18,
       lineStyle: { width: 2 },
-      itemStyle: { color: colors[index % colors.length] },
+      itemStyle: { color: series.color },
     }));
     const reachabilityLanes = buildReachabilityLanes(chartData.connectivitySeries);
     const connectivitySeries: SeriesOption[] = reachabilityLanes.map(

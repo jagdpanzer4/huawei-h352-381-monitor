@@ -381,6 +381,7 @@ describe('transformDashboardData', () => {
     expect(buildTelemetryChartSeries([radio, transfer], new Set([transfer.key])))
       .toEqual([{
         key: transfer.key,
+        color: '#70d6ff',
         name: 'Download',
         data: [
           ['2026-11-26T10:00:00Z', 0],
@@ -388,6 +389,54 @@ describe('transformDashboardData', () => {
           ['2026-11-26T10:02:00Z', 100],
         ],
       }]);
+  });
+
+  it('assigns every registered telemetry metric a distinct stable color', () => {
+    const metrics = transformDashboardData(
+      [
+        {
+          timestamp: '2026-11-26T10:00:00Z',
+          modem_reachable: true,
+          metrics: {
+            'device.signal.rsrp': -100,
+            'device.signal.rsrq': -10,
+            'device.signal.rssi': -70,
+            'device.signal.sinr': 5,
+            'device.signal.cqi0': 7,
+            'monitoring.traffic_statistics.CurrentDownloadRate': 10,
+            'monitoring.traffic_statistics.CurrentUploadRate': 5,
+          },
+        },
+        {
+          timestamp: '2026-11-26T10:01:00Z',
+          modem_reachable: true,
+          metrics: {
+            'device.signal.rsrp': -90,
+            'device.signal.rsrq': -9,
+            'device.signal.rssi': -60,
+            'device.signal.sinr': 6,
+            'device.signal.cqi0': 8,
+            'monitoring.traffic_statistics.CurrentDownloadRate': 15,
+            'monitoring.traffic_statistics.CurrentUploadRate': 7,
+          },
+        },
+      ],
+      [],
+    ).telemetryMetrics;
+    const allSeries = buildTelemetryChartSeries(
+      metrics,
+      new Set(metrics.map((metric) => metric.key)),
+    );
+
+    expect(allSeries).toHaveLength(7);
+    expect(new Set(allSeries.map((series) => series.color)).size).toBe(7);
+
+    const selectedKeys = new Set(metrics.slice(2, 6).map((metric) => metric.key));
+    const subsetSeries = buildTelemetryChartSeries(metrics, selectedKeys);
+    expect(subsetSeries.map(({ key, color }) => [key, color]))
+      .toEqual(allSeries
+        .filter((series) => selectedKeys.has(series.key))
+        .map(({ key, color }) => [key, color]));
   });
 
   it('formats radio units and transfer rates using base-1000 display units', () => {
@@ -429,6 +478,9 @@ describe('transformDashboardData', () => {
       .toBe(10);
     expect(buildTelemetrySnapshot([
       trendMetric([0, 0, 0, 0, 0, 0, 0, 0, 10, 10]),
+    ])[0].trend).toBe('stable');
+    expect(buildTelemetrySnapshot([
+      trendMetric([1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 10, 10]),
     ])[0].trend).toBe('stable');
   });
 
