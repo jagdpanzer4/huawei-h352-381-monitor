@@ -46,6 +46,39 @@ describe('transformDashboardData', () => {
     expect(buildReachabilityLanes([probeTwo])[0].color).toBe(lanes[2].color);
   });
 
+  it('resolves probe color collisions while preserving colors across ranges and subsets', () => {
+    const probeOne: ChartSeries = { name: 'Probe: probe-1 (one.example)', data: [['2026-11-25T10:00:00Z', 1]] };
+    const probeFive: ChartSeries = { name: 'Probe: probe-5 (five.example)', data: [['2026-11-25T10:00:00Z', 1]] };
+    const fiveAlone = buildReachabilityLanes([probeFive])[0].color;
+    const together = buildReachabilityLanes([
+      { name: 'Modem', data: [] },
+      probeOne,
+      probeFive,
+    ]);
+
+    expect(together[0].color).toBe('#f0a85e');
+    expect(together[1].color).not.toBe(together[2].color);
+    expect(together[2].color).toBe(fiveAlone);
+    expect(buildReachabilityLanes([
+      { ...probeFive, data: [['2026-11-26T10:00:00Z', 0]] },
+    ])[0].color).toBe(fiveAlone);
+    expect(buildReachabilityLanes([
+      { ...probeOne, name: 'Probe: probe-1 (new.example)' },
+    ])[0].color).toBe(together[1].color);
+    expect(buildReachabilityLanes([probeFive, probeOne]).map((lane) => lane.color))
+      .toEqual([together[2].color, together[1].color]);
+  });
+
+  it('assigns distinct colors beyond the initial palette', () => {
+    const probes = Array.from({ length: 20 }, (_, index): ChartSeries => ({
+      name: `Probe: additional-${index}`,
+      data: [],
+    }));
+    const colors = buildReachabilityLanes(probes).map((lane) => lane.color);
+    expect(new Set(colors).size).toBe(probes.length);
+    expect(buildReachabilityLanes([probes[19]])[0].color).toBe(colors[19]);
+  });
+
   it('keeps missing and string-valued metrics as gaps while preserving numeric values', () => {
     const result = transformDashboardData(
       [

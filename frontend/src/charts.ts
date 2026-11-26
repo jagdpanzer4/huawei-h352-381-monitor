@@ -54,6 +54,9 @@ export interface DashboardChartData {
 
 const modemReachabilityColor = '#f0a85e';
 const probeReachabilityColors = ['#52b99c', '#a58bd8', '#8cc4a5', '#9279c8'];
+// Keep assignments for the page lifetime even when a range omits a probe.
+const assignedProbeColors = new Map<string, string>();
+const usedProbeColors = new Set<string>();
 
 function probeIdentity(name: string): string {
   if (!name.startsWith('Probe: ')) return name;
@@ -61,11 +64,35 @@ function probeIdentity(name: string): string {
 }
 
 function probeReachabilityColor(name: string): string {
+  const identity = probeIdentity(name);
+  const assigned = assignedProbeColors.get(identity);
+  if (assigned) return assigned;
+
   let hash = 0;
-  for (const character of probeIdentity(name)) {
+  for (const character of identity) {
     hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
   }
-  return probeReachabilityColors[hash % probeReachabilityColors.length] ?? '#52b99c';
+  let color = '';
+  for (let offset = 0; offset < probeReachabilityColors.length; offset++) {
+    const candidate = probeReachabilityColors[(hash + offset) % probeReachabilityColors.length];
+    if (!usedProbeColors.has(candidate)) {
+      color = candidate;
+      break;
+    }
+  }
+  if (!color) {
+    let index = 0;
+    do {
+      const hue = (index % 2 === 0 ? 130 : 250) + (index * 17 % 45);
+      const lightness = 45 + (Math.floor(index / 90) % 10) * 2;
+      const saturation = 50 + Math.floor(index / 900) * 0.01;
+      color = `hsl(${hue}, ${saturation}%, ${lightness}%)`;
+      index++;
+    } while (usedProbeColors.has(color));
+  }
+  assignedProbeColors.set(identity, color);
+  usedProbeColors.add(color);
+  return color;
 }
 
 export function buildReachabilityLanes(
