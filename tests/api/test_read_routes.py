@@ -66,6 +66,66 @@ def test_samples_filter_fields_and_paginate(api_client, auth_headers):
     }
 
 
+def test_probes_require_auth_and_filter_range_and_page(api_client, auth_headers):
+    client, database, _ = api_client
+    start, end = bounds()
+    records = [
+        ProbeCheck(timestamp=start - timedelta(seconds=1), name="outside", success=True),
+        ProbeCheck(timestamp=start + timedelta(minutes=1), name="probe-a", success=True),
+        ProbeCheck(timestamp=start + timedelta(minutes=2), name="probe-b", success=False, error="secret detail"),
+        ProbeCheck(timestamp=end + timedelta(seconds=1), name="outside", success=True),
+    ]
+    for record in records:
+        asyncio.run(database.save_probe(record))
+
+    query = params(start, end, limit=1, offset=1)
+    assert client.get("/api/v1/probes", params=query).status_code == 401
+    assert client.get("/api/v1/probes", params=query, headers={"Authorization": "Bearer wrong"}).status_code == 401
+    response = client.get("/api/v1/probes", params=query, headers=auth_headers)
+    assert response.status_code == 200
+    assert response.json() == {
+        "items": [{
+            "timestamp": records[2].timestamp.isoformat().replace("+00:00", "Z"),
+            "name": "probe-b",
+            "success": False,
+            "error": "probe failed",
+        }],
+        "limit": 1,
+        "offset": 1,
+    }
+
+
+def test_probes_validate_bounds_pagination_and_sanitize_inputs(api_client, auth_headers):
+    client, _, _ = api_client
+    now = datetime.now(UTC).replace(microsecond=0)
+    for query in (
+        params(now - timedelta(days=91), now),
+        params(now - timedelta(hours=1), now + timedelta(hours=1)),
+        params(now - timedelta(hours=1), now, limit=1001),
+        {"start": API_TOKEN, "end": MODEM_PASSWORD},
+    ):
+        response = client.get("/api/v1/probes", params=query, headers=auth_headers)
+        assert response.status_code == 422
+        assert API_TOKEN not in response.text
+        assert MODEM_PASSWORD not in response.text
+
+
+def test_probe_names_never_echo_configured_credentials(api_client, auth_headers):
+    client, database, _ = api_client
+    start, end = bounds()
+    asyncio.run(database.save_probe(ProbeCheck(
+        timestamp=start + timedelta(minutes=1),
+        name=f"host-{API_TOKEN}-{MODEM_PASSWORD}",
+        success=False,
+        error="sensitive detail",
+    )))
+    response = client.get("/api/v1/probes", params=params(start, end), headers=auth_headers)
+    assert response.status_code == 200
+    assert response.json()["items"][0]["name"] == "[redacted]"
+    assert API_TOKEN not in response.text
+    assert MODEM_PASSWORD not in response.text
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -279,6 +339,7 @@ def test_all_read_routes_leave_persisted_data_unchanged(api_client, auth_headers
     for path in (
         "/api/v1/status",
         "/api/v1/samples",
+        "/api/v1/probes",
         "/api/v1/incidents",
         "/api/v1/summary",
         "/api/v1/export.csv",

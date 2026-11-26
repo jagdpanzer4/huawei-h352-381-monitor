@@ -108,7 +108,7 @@ describe('transformDashboardData', () => {
     ]);
   });
 
-  it('keeps modem and historical internet reachability distinct', () => {
+  it('graphs each probe independently from modem samples and preserves missing cycles', () => {
     const result = transformDashboardData(
       [
         {
@@ -119,10 +119,15 @@ describe('transformDashboardData', () => {
         {
           timestamp: '2026-11-25T10:05:00Z',
           modem_reachable: false,
-          metrics: { 'monitoring.status.internet_available': false },
+          metrics: { 'monitoring.status.internet_available': true },
         },
       ],
       [],
+      [
+        { timestamp: '2026-11-25T10:05:00Z', name: 'probe-a', success: false, error: 'probe failed' },
+        { timestamp: '2026-11-25T10:00:00Z', name: 'probe-b', success: false, error: null },
+        { timestamp: '2026-11-25T10:00:00Z', name: 'probe-a', success: true, error: null },
+      ],
     );
 
     expect(result.connectivitySeries).toEqual([
@@ -134,12 +139,29 @@ describe('transformDashboardData', () => {
         ],
       },
       {
-        name: 'Internet',
+        name: 'Probe: probe-a',
         data: [
           ['2026-11-25T10:00:00Z', 1],
           ['2026-11-25T10:05:00Z', 0],
         ],
       },
+      {
+        name: 'Probe: probe-b',
+        data: [
+          ['2026-11-25T10:00:00Z', 0],
+          ['2026-11-25T10:05:00Z', null],
+        ],
+      },
+    ]);
+  });
+
+  it('displays probe history even when no modem samples are available', () => {
+    const result = transformDashboardData([], [], [
+      { timestamp: '2026-11-25T10:00:00Z', name: 'probe-a', success: false, error: 'probe failed' },
+    ]);
+
+    expect(result.connectivitySeries).toEqual([
+      { name: 'Probe: probe-a', data: [['2026-11-25T10:00:00Z', 0]] },
     ]);
   });
 });

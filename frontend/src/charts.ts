@@ -14,7 +14,7 @@ import type {
   SeriesOption,
 } from 'echarts';
 import { CanvasRenderer } from 'echarts/renderers';
-import type { Incident, Sample } from './api';
+import type { Incident, Probe, Sample } from './api';
 
 echarts.use([
   AriaComponent,
@@ -49,12 +49,12 @@ export interface DashboardChartData {
 export function transformDashboardData(
   samples: Sample[],
   incidents: Incident[],
+  probes: Probe[] = [],
 ): DashboardChartData {
   const orderedSamples = [...samples].sort(
     (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp),
   );
   const signalKeys = new Set<string>();
-  const internetKey = 'monitoring.status.internet_available';
 
   for (const sample of orderedSamples) {
     for (const [key, value] of Object.entries(sample.metrics)) {
@@ -84,21 +84,29 @@ export function transformDashboardData(
           : null,
       ]),
     });
-    if (
-      orderedSamples.some(
-        (sample) => typeof sample.metrics[internetKey] === 'boolean',
-      )
-    ) {
-      connectivitySeries.push({
-        name: 'Internet',
-        data: orderedSamples.map((sample) => [
-          sample.timestamp,
-          typeof sample.metrics[internetKey] === 'boolean'
-            ? Number(sample.metrics[internetKey])
-            : null,
-        ]),
-      });
+  }
+
+  const probeTimestamps = [...new Set(probes.map((probe) => probe.timestamp))]
+    .sort((left, right) => Date.parse(left) - Date.parse(right));
+  const probesByName = new Map<string, Map<string, number>>();
+  for (const probe of probes) {
+    let points = probesByName.get(probe.name);
+    if (!points) {
+      points = new Map();
+      probesByName.set(probe.name, points);
     }
+    points.set(probe.timestamp, Number(probe.success));
+  }
+  for (const [name, points] of [...probesByName.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    connectivitySeries.push({
+      name: `Probe: ${name}`,
+      data: probeTimestamps.map((timestamp) => [
+        timestamp,
+        points.get(timestamp) ?? null,
+      ]),
+    });
   }
 
   const markers: TimelineMarker[] = [];
@@ -141,6 +149,16 @@ function localTimeLabel(value: number | string | Date): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character] ?? character);
 }
 
 function markerLines(markers: TimelineMarker[]): MarkLineComponentOption {
@@ -206,7 +224,7 @@ function baseChartOptions(
             const marker = typeof item.marker === 'string' ? item.marker : '';
             return typeof value !== 'number' || !Number.isFinite(value)
               ? ''
-              : `<div>${marker}${seriesName}: <strong>${value}</strong></div>`;
+              : `<div>${marker}${escapeHtml(seriesName)}: <strong>${value}</strong></div>`;
           })
           .filter(Boolean)
           .join('');
@@ -284,7 +302,7 @@ export function renderDashboardCharts(
       lineStyle: { width: 2.5 },
       data: series.data,
       itemStyle: {
-        color: series.name === 'Modem' ? '#79a7ff' : '#52d4c2',
+        color: series.name === 'Modem' ? '#79a7ff' : colors[index % colors.length],
       },
       markLine: index === 0 ? markerLines(data.markers) : undefined,
     }));

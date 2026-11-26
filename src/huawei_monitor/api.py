@@ -51,6 +51,19 @@ class SamplesPage(APIModel):
     offset: int
 
 
+class ProbeResponse(APIModel):
+    timestamp: datetime
+    name: str
+    success: bool
+    error: str | None
+
+
+class ProbesPage(APIModel):
+    items: list[ProbeResponse]
+    limit: int
+    offset: int
+
+
 class IncidentResponse(APIModel):
     id: int | None
     started_at: datetime
@@ -350,6 +363,35 @@ def create_app(
             items=[
                 _sample_response(sample, selected_fields, request.app.state.settings)
                 for sample in rows
+            ],
+            limit=limit,
+            offset=offset,
+        )
+
+    @router.get("/api/v1/probes", response_model=ProbesPage)
+    async def probes(
+        request: Request,
+        start: datetime,
+        end: datetime,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        _: None = Depends(_authenticated_request),
+    ) -> ProbesPage:
+        start, end = _validate_bounds(
+            start, end, request.app.state.settings.retention_days
+        )
+        rows = await request.app.state.database.query_probes(start, end, limit, offset)
+        return ProbesPage(
+            items=[
+                ProbeResponse(
+                    timestamp=row.timestamp,
+                    name=_safe_text(row.name, request.app.state.settings),
+                    success=row.success,
+                    error=_safe_text(row.error, request.app.state.settings)
+                    if row.error is not None
+                    else None,
+                )
+                for row in rows
             ],
             limit=limit,
             offset=offset,

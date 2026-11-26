@@ -98,3 +98,80 @@ Command: `git diff --check`
 
 - `npm audit` reports one moderate issue in the required ECharts 5.x runtime dependency; its suggested fix is ECharts 6.1.0, which conflicts with the ECharts 5 requirement.
 - The production JS chunk is 528.78 kB minified (176.08 kB gzip), so Vite reports its default 500 kB chunk-size warning. All assets are bundled locally; there is no runtime CDN request.
+
+## Review follow-up: probe history
+
+The read-only API now exposes bounded, bearer-authenticated, paginated probe
+history, and the dashboard charts each probe independently from modem samples.
+Probe errors and credential-bearing names are sanitized. Missing probe cycles
+remain gaps. Existing API endpoints are unchanged.
+
+### Frontend tests and production build
+
+Command: `cd frontend && npm test -- --run && npm run build`
+
+```text
+> huawei-monitor-dashboard@1.0.0 test
+> vitest --root .. --run
+
+
+ RUN  v4.1.12 /Volumes/Drewutnia/IoT/huawei fixer.worktrees/mam-problem-z-modemem-huawei-h352-381-5g
+
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  07:41:40
+   Duration  368ms (transform 18ms, setup 0ms, import 267ms, tests 7ms, environment 0ms)
+
+
+> huawei-monitor-dashboard@1.0.0 build
+> tsc --noEmit && vite build
+
+vite v8.3.8 building client environment for production...
+transforming...
+✓ 559 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.59 kB │ gzip:   0.36 kB
+dist/assets/index-BVq8IhTC.css    9.94 kB │ gzip:   2.99 kB
+dist/assets/index-C_wbNGzk.js   529.14 kB │ gzip: 176.24 kB
+
+[plugin builtin:vite-reporter]
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 138ms
+```
+
+### API tests
+
+Command: `python3 -m pytest -q tests/api`
+
+```text
+............................                                             [100%]
+28 passed in 0.63s
+```
+
+### Full Python suite
+
+Command: `python3 -m pytest -q`
+
+```text
+........................................................................ [ 97%]
+..                                                                       [100%]
+74 passed in 1.23s
+```
+
+### Whitespace check
+
+Command: `git diff --check`
+
+```text
+(no output; exit status 0)
+```
+
+### Unresolved concerns
+
+- The existing moderate npm audit advisory for required ECharts 5 remains unresolved; ECharts 6 is outside the task requirement.
+- Vite still warns that the 529.14 kB minified bundle exceeds its 500 kB threshold.

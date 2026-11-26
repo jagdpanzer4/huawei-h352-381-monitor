@@ -27,6 +27,12 @@ recovers when either probe succeeds. Probe outcomes and modem samples are
 stored independently, and retention pruning runs once per day while preserving
 open incidents.
 
+The authenticated read-only endpoint `/api/v1/probes` returns probe history as
+`items` with `timestamp`, `name`, `success`, and sanitized `error`, plus
+`limit` and `offset`. It accepts the same UTC `start` and `end` retention
+bounds and pagination as `/api/v1/samples`. The dashboard charts each probe
+separately from modem reachability.
+
 ## Verify modem compatibility
 
 H352-381 compatibility has not been verified against a physical modem. Before

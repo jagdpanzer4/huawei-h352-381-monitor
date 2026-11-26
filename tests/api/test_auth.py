@@ -20,6 +20,7 @@ from huawei_monitor import main
         "/api/v1/status",
         "/api/v1/incidents",
         "/api/v1/samples",
+        "/api/v1/probes",
         "/api/v1/summary",
         "/api/v1/export.csv",
     ],
@@ -183,6 +184,7 @@ def test_docs_are_generated_and_expose_no_write_routes(api_client):
         "/api/v1/status",
         "/api/v1/incidents",
         "/api/v1/samples",
+        "/api/v1/probes",
         "/api/v1/summary",
         "/api/v1/export.csv",
     }
@@ -198,6 +200,7 @@ def test_docs_are_generated_and_expose_no_write_routes(api_client):
         "/api/v1/status",
         "/api/v1/incidents",
         "/api/v1/samples",
+        "/api/v1/probes",
         "/api/v1/summary",
         "/api/v1/export.csv",
     ):

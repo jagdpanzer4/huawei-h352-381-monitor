@@ -13,6 +13,13 @@ export interface Sample {
   metrics: Record<string, MetricValue>;
 }
 
+export interface Probe {
+  timestamp: string;
+  name: string;
+  success: boolean;
+  error: string | null;
+}
+
 interface Page<T> {
   items: T[];
   limit: number;
@@ -45,6 +52,10 @@ export class ApiClient {
 
   async getSamples(start: Date, end: Date): Promise<Sample[]> {
     return this.getPages<Sample>('/api/v1/samples', start, end);
+  }
+
+  async getProbes(start: Date, end: Date): Promise<Probe[]> {
+    return this.getPages<Probe>('/api/v1/probes', start, end);
   }
 
   async getIncidents(start: Date, end: Date): Promise<Incident[]> {

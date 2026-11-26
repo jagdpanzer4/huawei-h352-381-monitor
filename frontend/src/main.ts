@@ -91,8 +91,8 @@ app.innerHTML = `
           <div id="radio-chart" class="chart chart-radio" role="img" aria-label="Time series of available numeric modem radio metrics"></div>
         </div>
         <div class="chart-section connectivity-section">
-          <div class="chart-title"><h3>Reachability</h3><span>Modem and reported internet history</span></div>
-          <div id="connectivity-chart" class="chart chart-connectivity" role="img" aria-label="Time series of modem and available internet reachability"></div>
+          <div class="chart-title"><h3>Reachability</h3><span>Modem and independent internet probes</span></div>
+          <div id="connectivity-chart" class="chart chart-connectivity" role="img" aria-label="Time series of modem and individual internet probe reachability"></div>
         </div>
         <p class="chart-footnote"><span class="legend-line" aria-hidden="true"></span> Incident start <span class="legend-recovery" aria-hidden="true"></span> Recovery · Missing readings are shown as gaps</p>
       </section>
@@ -319,10 +319,11 @@ async function loadDashboard(): Promise<void> {
   updateServiceStatus('Refreshing', 'loading');
 
   try {
-    const [status, samples, incidents] = await Promise.all([
+    const [status, samples, incidents, probes] = await Promise.all([
       activeClient.getStatus(),
       activeClient.getSamples(start, end),
       activeClient.getIncidents(start, end),
+      activeClient.getProbes(start, end),
     ]);
     if (sequence !== requestSequence || activeClient !== client) return;
     renderStatus(status);
@@ -332,7 +333,7 @@ async function loadDashboard(): Promise<void> {
     disposeCharts = renderDashboardCharts(
       getElement('#radio-chart'),
       getElement('#connectivity-chart'),
-      transformDashboardData(samples, incidents),
+      transformDashboardData(samples, incidents, probes),
     );
   } catch (error) {
     if (sequence === requestSequence && activeClient === client) {
