@@ -1,0 +1,16 @@
+services:
+  monitor:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_PATH: /data/monitor.db
+    ports:
+      - "${NAS_BIND_ADDRESS:-127.0.0.1}:${NAS_PORT:-8000}:8000"
+    volumes:
+      - monitor-data:/data
+
+volumes:
+  monitor-data:
