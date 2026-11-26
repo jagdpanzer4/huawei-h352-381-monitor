@@ -400,16 +400,7 @@ function classifyTrend(
     1.4826 * medianAbsoluteDeviation,
     observedRange / 10,
   );
-  let delta = latestMedian - previousMedian;
-  if (delta === 0) {
-    // A repeated step at the end can be hidden by the five-sample medians.
-    const recentPairMedian = median(recentValues.slice(-2));
-    const precedingMedian = median(recentValues.slice(0, -2));
-    if (recentPairMedian !== precedingMedian) {
-      delta = recentPairMedian - precedingMedian;
-    }
-  }
-  const directionAdjustedDelta = delta *
+  const directionAdjustedDelta = (latestMedian - previousMedian) *
     (direction === 'higher' ? 1 : -1);
   const score = scale === 0 ? 0 : directionAdjustedDelta / scale;
 

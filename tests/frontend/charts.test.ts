@@ -364,21 +364,24 @@ describe('transformDashboardData', () => {
     });
 
     expect(buildTelemetrySnapshot([
-      trendMetric([0, 0, 0, 0, 0, 0, 0, 0, 10, 10]),
+      trendMetric([0, 0, 0, 0, 0, 0, 0, 10, 10, 10]),
     ])[0].trend).toBe('strong-improvement');
     expect(buildTelemetrySnapshot([
-      trendMetric([10, 10, 10, 10, 10, 10, 10, 10, 0, 0]),
+      trendMetric([10, 10, 10, 10, 10, 10, 10, 0, 0, 0]),
     ])[0].trend).toBe('strong-degradation');
     expect(buildTelemetrySnapshot([{
-      ...trendMetric([0, 0, 0, 0, 0, 0, 0, 0, 10, 10]),
+      ...trendMetric([0, 0, 0, 0, 0, 0, 0, 10, 10, 10]),
       direction: 'lower',
     }])[0].trend).toBe('strong-degradation');
-    expect(buildTelemetrySnapshot([trendMetric([0, 0, 0, 0, 0, 0, 0, 0, 10])])[0].trend)
+    expect(buildTelemetrySnapshot([trendMetric([0, 0, 0, 0, 0, 0, 0, 10, 10])])[0].trend)
       .toBe('insufficient-history');
     expect(buildTelemetrySnapshot([trendMetric(Array(10).fill(4))])[0].trend)
       .toBe('stable');
-    expect(buildTelemetrySnapshot([trendMetric([0, 0, 0, 0, 0, 0, 0, 0, 10, 10])])[0].value)
+    expect(buildTelemetrySnapshot([trendMetric([0, 0, 0, 0, 0, 0, 0, 10, 10, 10])])[0].value)
       .toBe(10);
+    expect(buildTelemetrySnapshot([
+      trendMetric([0, 0, 0, 0, 0, 0, 0, 0, 10, 10]),
+    ])[0].trend).toBe('stable');
   });
 
   it('labels relative levels at the direction-adjusted quality thresholds', () => {
