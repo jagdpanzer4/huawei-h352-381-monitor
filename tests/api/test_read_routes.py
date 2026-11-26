@@ -7,6 +7,8 @@ import pytest
 
 from huawei_monitor.models import IncidentRecord, ProbeCheck, SampleRecord
 
+from conftest import API_TOKEN, MODEM_PASSWORD
+
 
 def bounds():
     end = datetime.now(UTC).replace(microsecond=0)
@@ -82,6 +84,20 @@ def test_sample_date_bounds_must_be_valid_ordered_utc(api_client, auth_headers, 
     )
 
     assert response.status_code == 422
+
+
+def test_validation_errors_do_not_echo_secret_query_inputs(api_client, auth_headers):
+    client, _, _ = api_client
+
+    response = client.get(
+        "/api/v1/samples",
+        params={"start": API_TOKEN, "end": MODEM_PASSWORD},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 422
+    assert API_TOKEN not in response.text
+    assert MODEM_PASSWORD not in response.text
 
 
 def test_read_routes_reject_out_of_retention_and_future_bounds(api_client, auth_headers):

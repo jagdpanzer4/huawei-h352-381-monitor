@@ -8,8 +8,10 @@ from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict
 
 from huawei_monitor.config import Settings
@@ -23,6 +25,7 @@ _METRIC_FIELD = re.compile(
     r"(?:device\.information|device\.signal|monitoring\.status|"
     r"net\.net_mode|net\.current_plmn)(?:\.[A-Za-z0-9_]+)+\Z"
 )
+_BEARER_AUTH = HTTPBearer(auto_error=False)
 
 
 class APIModel(BaseModel):
@@ -75,14 +78,16 @@ class HealthResponse(APIModel):
 
 def _authenticated_request(
     request: Request,
-    authorization: Annotated[str | None, Header()] = None,
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(_BEARER_AUTH)
+    ] = None,
 ) -> None:
     expected = request.app.state.settings.api_token
-    supplied = ""
-    if authorization is not None:
-        scheme, separator, credentials = authorization.partition(" ")
-        if separator and scheme.lower() == "bearer":
-            supplied = credentials
+    supplied = (
+        credentials.credentials
+        if credentials is not None and credentials.scheme.lower() == "bearer"
+        else ""
+    )
     if not secrets.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(
             status_code=401,
@@ -272,6 +277,16 @@ def create_app(
                 await app.state.monitor_task
 
     app = FastAPI(title="Huawei Monitor API", version="1.0.0", lifespan=lifespan)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(
+        _request: Request, _error: RequestValidationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "Invalid request parameters"},
+        )
+
     router = APIRouter()
 
     @router.get("/healthz", response_model=HealthResponse)

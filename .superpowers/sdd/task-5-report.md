@@ -62,3 +62,31 @@ monitor task at shutdown.
 Tests use a temporary SQLite database and an idle fake monitor. No modem
 credentials were used and no live device or external probe was contacted.
 Live H352-381 compatibility and collector operation remain unverified.
+
+## Reviewer follow-up
+
+Validation errors now return a generic 422 body without FastAPI's default raw
+input values. The supported `python -m huawei_monitor.main` serving entry point
+sets `access_log=False`, preventing Uvicorn from logging raw request targets.
+Protected OpenAPI operations now declare the required HTTP Bearer security
+scheme; `/healthz` remains public.
+
+Exact verification output:
+
+```text
+$ python3 -m pytest tests/api -q
+........................                                                 [100%]
+24 passed in 0.53s
+
+$ python3 -m pytest -q
+......................................................................   [100%]
+70 passed in 1.17s
+
+$ python3 -m compileall -q src tests
+$ git diff --check
+```
+
+Compile and whitespace checks completed without output or errors. Regression
+tests assert secret query inputs are absent from 422 responses, the serving
+entry point disables access logging, and every protected OpenAPI operation
+references the HTTP Bearer scheme.

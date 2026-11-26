@@ -11,12 +11,14 @@ install and run the application:
 
 ```bash
 python -m pip install -e .
+python -m huawei_monitor.main
 ```
 
 The default sample interval is 60 seconds, probe interval is 15 seconds, and
 record retention is 90 days. `DATABASE_PATH` must be a persistent file path;
 SQLite's `:memory:` path is not supported. Keep `.env` and the SQLite database
-private.
+private. Use the module entry point to serve the API; its Uvicorn access log is
+disabled so request query strings are not written to logs.
 
 Collection runs modem reads and the two independent HTTPS probes on separate
 loops. An internet incident opens after both probes fail on three consecutive

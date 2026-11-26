@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from huawei_monitor.api import create_app
 from huawei_monitor.config import Settings
 from huawei_monitor.db import Database
+from huawei_monitor import main
 
 
 @pytest.mark.parametrize(
@@ -189,3 +190,31 @@ def test_docs_are_generated_and_expose_no_write_routes(api_client):
         set(path_item) == {"get"}
         for path_item in paths.values()
     )
+
+    security_schemes = client.get("/openapi.json").json()["components"]["securitySchemes"]
+    assert security_schemes["HTTPBearer"]["type"] == "http"
+    assert security_schemes["HTTPBearer"]["scheme"] == "bearer"
+    for path in (
+        "/api/v1/status",
+        "/api/v1/incidents",
+        "/api/v1/samples",
+        "/api/v1/summary",
+        "/api/v1/export.csv",
+    ):
+        assert {"HTTPBearer": []} in paths[path]["get"]["security"]
+    assert "security" not in paths["/healthz"]["get"]
+
+
+def test_serving_entrypoint_disables_query_string_access_logging(monkeypatch):
+    observed = {}
+
+    def fake_run(app, **kwargs):
+        observed["app"] = app
+        observed.update(kwargs)
+
+    monkeypatch.setattr(main.uvicorn, "run", fake_run)
+
+    main.run()
+
+    assert observed["app"] is main.app
+    assert observed["access_log"] is False
