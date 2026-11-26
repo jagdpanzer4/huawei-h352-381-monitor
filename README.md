@@ -2,16 +2,39 @@
 
 Local monitoring for a Huawei H352-381 5G CPE. The service records modem
 measurements, independent connectivity checks, and outage incidents in SQLite.
+The Linkwatch dashboard visualizes radio and transfer history, availability
+and traffic volumes. It runs locally and can suggest a modem reboot after an
+outage; it does not reboot the modem without an explicit user action.
 
-## NAS deployment
+## Installation with Docker
 
-Install Docker with Compose on the NAS. Copy `.env.example` to `.env`, restrict
-it to your account (`chmod 600 .env`), and set `MODEM_URL`, `MODEM_USERNAME`,
-`MODEM_PASSWORD`, and a unique `API_TOKEN` of at least 32 characters. Generate
-the token locally, for example with `openssl rand -hex 32`. Never commit or
-share `.env` or the token. Set two independent HTTPS `PROBE_URLS` as a JSON
-array if the defaults are unsuitable. The probes contact those endpoints; no
-modem measurements are sent to them.
+These instructions work on a NAS or another computer that can reach the modem.
+Install Git, Docker and Docker Compose, then clone the repository:
+
+```bash
+git clone https://github.com/jagdpanzer4/huawei-h352-381-monitor.git
+cd huawei-h352-381-monitor
+```
+
+Copy `.env.example` to `.env`, restrict it to your account and edit it privately:
+
+```bash
+cp .env.example .env
+chmod 600 .env
+```
+
+Set `MODEM_URL` to the modem's local URL and `MODEM_PASSWORD` to its login
+password. If the modem's login page has no username field, leave
+`MODEM_USERNAME` empty: the modem library uses `admin` by default when a
+password is supplied. Otherwise, set the modem username explicitly.
+
+Set `API_TOKEN` to a separate, unique token of at least 32 characters, generated
+locally, for example with `openssl rand -hex 32`. This token is for the
+dashboard, not the modem password. An ordinary hexadecimal token can be
+entered in `.env` without quotes. Never commit or share `.env` or the token.
+Set two independent HTTPS `PROBE_URLS` as a JSON array if the defaults are
+unsuitable. The probes contact those endpoints; no modem measurements are sent
+to them.
 
 The default `NAS_BIND_ADDRESS=127.0.0.1` limits access to the NAS itself. For
 access from trusted LAN devices, set it to the NAS's specific LAN IP address;
@@ -20,33 +43,42 @@ firewall to trusted clients; do not expose the service to the public internet.
 HTTP and the token are not encrypted on the LAN, so use a trusted network.
 
 ```bash
-cp .env.example .env
-chmod 600 .env
-# Edit .env privately before starting.
 docker compose up -d --build
 ```
 
-For networks that intercept TLS with a private CA, build with a trusted CA
-bundle supplied as a BuildKit secret:
-`docker build --secret id=build_ca,src=/path/to/ca-bundle.pem -t huawei-h352-381-monitor .`.
-The certificate is used only during dependency downloads, not copied into the
-image. To trust it for runtime probes too, pass the CA bundle through the
-read-only Compose override. Set `RUNTIME_CA_FILE` to its absolute path in `.env`,
-then run:
+For networks that intercept TLS with a private CA, set `RUNTIME_CA_FILE` in
+`.env` to the absolute path of a trusted CA bundle. To use it for dependency
+downloads during the build as well as for runtime probes, build the image with
+a BuildKit secret and use the read-only Compose override:
 
 ```sh
-docker compose -f compose.yaml -f compose.runtime-ca.yaml up -d --build
+docker build --secret id=build_ca,src=/path/to/ca-bundle.pem \
+  -t "$(docker compose -f compose.yaml -f compose.runtime-ca.yaml config --images)" .
+docker compose -f compose.yaml -f compose.runtime-ca.yaml up -d --no-build
 ```
 
-Keep that setting in `.env` for later Compose commands that include this
-override. Do not disable TLS verification.
+Replace the example path with the CA bundle path. The build secret is used for
+dependency downloads and is not copied into the image; the override mounts the
+bundle read-only for probes. The runtime container's user must be able to read
+the bundle. Keep the setting in `.env` and include both
+Compose files in later Compose commands. Repeat the secret-backed build when
+updating the image; `docker compose up --build` does not supply that secret.
+Do not disable TLS verification.
 
 Open `http://127.0.0.1:8000/` on the NAS, or the configured LAN address and
 port from a trusted device. At first login, enter the API token in the
 dashboard prompt; it stays in browser memory and is needed again after reload.
 The dashboard and authenticated API share the same origin. Check
-`docker compose logs monitor` if startup fails. Modem compatibility remains
-unverified; run the checker below before relying on its readings.
+`docker compose logs monitor` if startup fails. Available modem fields and
+reboot support can vary by firmware; use the checker below to inspect the
+read-only fields available on your device.
+
+To restart or stop the service without removing its data:
+
+```bash
+docker compose restart monitor
+docker compose stop monitor
+```
 
 The named volume `monitor-data` holds SQLite at `/data/monitor.db`. Records
 are retained for 90 days by default (`RETENTION_DAYS`); open incidents are
@@ -72,15 +104,19 @@ restricted to trusted users and review advisories when updating dependencies.
 
 ## Local development
 
-Python 3.12 or newer is required. Copy `.env.example` to `.env`, set the modem
-credentials and a locally generated API token (at least 32 characters), then
-set `DATABASE_PATH` to a writable local file such as `data/monitor.db`, and
-install and run the application:
+Python 3.12 or newer and Node.js 22 are required. Copy `.env.example` to
+`.env`, set the modem credentials and a locally generated API token (at least
+32 characters), then set `DATABASE_PATH` to a writable local file such as
+`data/monitor.db`, and install the application and build the dashboard:
 
 ```bash
 python3 -m pip install -e .
+(cd frontend && npm ci && npm run build)
 python3 -m huawei_monitor.main
 ```
+
+Open `http://127.0.0.1:8000/` and enter the API token. Run these commands
+from the project root.
 
 The default sample interval is 60 seconds, probe interval is 15 seconds, and
 record retention is 90 days. `DATABASE_PATH` must be a persistent file path;
@@ -90,10 +126,10 @@ disabled so request query strings are not written to logs.
 
 Collection runs modem reads and the two independent HTTPS probes on separate
 loops. An internet incident opens after both probes fail on three consecutive
-15-second cycles; its start time is recorded at the first failed cycle and it
-recovers when either probe succeeds. Probe outcomes and modem samples are
-stored independently, and retention pruning runs once per day while preserving
-open incidents.
+probe cycles (15 seconds each by default); its start time is recorded at the
+first failed cycle and it recovers when either probe succeeds. Probe outcomes
+and modem samples are stored independently, and retention pruning runs once
+per day while preserving open incidents.
 
 Static device details are stored separately from frequent telemetry, with at
 most one historical snapshot per 24 hours. Previously collected samples are
@@ -124,8 +160,28 @@ results cannot be distinguished retrospectively.
 
 ## Dashboard
 
-Build the bundled local assets with `cd frontend && npm ci && npm run build`,
-then start the service from the project root and open `http://localhost:8000/`.
+After connecting with the API token:
+
+- **Modem link** shows local reachability and device uptime. **Internet** shows
+  probe status and download/upload totals for today and this month.
+- **Radio snapshot** shows the latest available variable radio metrics and
+  their trends. Colors and levels are relative to the selected history, not
+  absolute signal-quality thresholds. The radio help explains the metrics.
+- **Device information** shows basic modem details separately from telemetry;
+  changed details can be acknowledged.
+- **Telemetry** offers 1-hour to 30-day ranges and separate radio and transfer
+  metric controls. Both groups can be displayed together; hovering over a
+  metric highlights its line. Radio and rate metrics with no variation or no
+  valid data in the selected range are omitted. Daily download and upload
+  volumes are cumulative for each Warsaw calendar day. The chart normalizes
+  each series independently; hover over it for actual values and units.
+- **Reachability** shows a separate lane for the modem and each internet
+  probe. Gaps indicate failed or missing readings. Incident and recovery
+  markers, the incident list and CSV exports help investigate outages.
+- **Refresh** reloads the data; **Disconnect** clears the in-memory token.
+  **Reboot device** requires confirmation. After two failed cycles of both
+  probes, the dashboard also offers a reboot; it is never automatic.
+
 FastAPI serves `frontend/dist` at `/` and keeps `/api/v1/*`, `/docs`, and
 `/healthz` available on the same origin. The production container must place
 the build at `frontend/dist` relative to its working directory. If the build
@@ -145,7 +201,7 @@ byte units are displayed using decimal kB, MB, GB and TB.
 
 ## Verify modem compatibility
 
-H352-381 compatibility has not been verified against a physical modem. Before
+Full compatibility across firmware versions has not been verified. Before
 relying on collected modem fields, run the opt-in, read-only compatibility
 check from a machine that can reach your modem. It uses only the process
 environment; set the URL and credentials in your local shell:
