@@ -1,0 +1,412 @@
+import { ApiClient, ApiError, type Incident, type StatusResponse } from './api';
+import { renderDashboardCharts, transformDashboardData } from './charts';
+import './style.css';
+
+const app = document.querySelector<HTMLElement>('#app');
+if (!app) throw new Error('Dashboard root is missing.');
+
+app.innerHTML = `
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Linkwatch dashboard">
+        <span class="brand-mark" aria-hidden="true"><span></span></span>
+        <span class="brand-copy"><strong>LINKWATCH</strong><small>LOCAL NETWORK MONITOR</small></span>
+      </a>
+      <div class="topbar-actions">
+        <span class="local-indicator"><span aria-hidden="true"></span> PRIVATE LAN</span>
+        <button id="refresh-button" class="button button-quiet" type="button" hidden>Refresh</button>
+        <button id="signout-button" class="button button-quiet" type="button" hidden>Disconnect</button>
+      </div>
+    </header>
+
+    <section id="auth-panel" class="auth-panel" aria-labelledby="auth-title">
+      <div class="auth-icon" aria-hidden="true">⌁</div>
+      <p class="eyebrow">SECURE LOCAL ACCESS</p>
+      <h1 id="auth-title">Your network, in view.</h1>
+      <p class="auth-copy">Enter your API token to open the private modem dashboard. The token stays in this page's memory and is sent only to this service.</p>
+      <form id="token-form" class="token-form">
+        <label for="api-token">API token</label>
+        <div class="token-control">
+          <input id="api-token" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required aria-describedby="token-help auth-error" />
+          <button class="button button-primary" type="submit">Connect <span aria-hidden="true">↗</span></button>
+        </div>
+        <p id="token-help" class="field-help">Your service administrator can provide this token.</p>
+        <p id="auth-error" class="form-error" role="alert" hidden></p>
+      </form>
+      <p class="security-note"><span aria-hidden="true">●</span> No cloud relay · No saved credentials</p>
+    </section>
+
+    <section id="dashboard" hidden aria-labelledby="page-title">
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">HOME NETWORK · LIVE TELEMETRY</p>
+          <h1 id="page-title">Connection overview</h1>
+          <p id="last-sample" class="subheading">Waiting for the first sample…</p>
+        </div>
+        <div class="status-chip" id="service-status"><span class="status-dot" aria-hidden="true"></span><span>Connecting</span></div>
+      </div>
+
+      <div id="data-error" class="error-banner" role="status" hidden></div>
+
+      <section class="status-grid" aria-label="Current connection status">
+        <article class="status-card">
+          <div class="card-heading"><span class="status-icon modem-icon" aria-hidden="true">⌂</span><span>MODEM LINK</span></div>
+          <p class="status-value" id="modem-status">Unavailable</p>
+          <p class="card-caption">Local connection to modem</p>
+        </article>
+        <article class="status-card">
+          <div class="card-heading"><span class="status-icon internet-icon" aria-hidden="true">◎</span><span>INTERNET</span></div>
+          <p class="status-value" id="internet-status">Unavailable</p>
+          <p class="card-caption">External connectivity probes</p>
+        </article>
+        <article class="status-card signal-card">
+          <div class="card-heading"><span class="status-icon signal-icon" aria-hidden="true">⌁</span><span>RADIO SNAPSHOT</span></div>
+          <div id="signal-snapshot" class="signal-snapshot"><span class="card-caption">Radio metrics unavailable</span></div>
+        </article>
+      </section>
+
+      <section class="panel telemetry-panel" aria-labelledby="telemetry-title">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">HISTORY</p>
+            <h2 id="telemetry-title">Telemetry</h2>
+          </div>
+          <div class="export-actions" aria-label="Export CSV">
+            <button class="button button-quiet export-button" data-export="samples" type="button">Export samples CSV</button>
+            <button class="button button-quiet export-button" data-export="incidents" type="button">Export incidents CSV</button>
+          </div>
+        </div>
+        <div class="range-row">
+          <div class="range-controls" role="group" aria-label="Telemetry time range">
+            <button class="range-button" data-hours="1" type="button" aria-pressed="false">1H</button>
+            <button class="range-button" data-hours="6" type="button" aria-pressed="false">6H</button>
+            <button class="range-button" data-hours="24" type="button" aria-pressed="true">24H</button>
+            <button class="range-button" data-hours="168" type="button" aria-pressed="false">7D</button>
+            <button class="range-button" data-hours="720" type="button" aria-pressed="false">30D</button>
+          </div>
+          <p id="range-caption" class="range-caption">Last 24 hours · local time</p>
+        </div>
+        <div class="chart-section">
+          <div class="chart-title"><h3>Radio metrics</h3><span>Available numeric measurements</span></div>
+          <div id="radio-chart" class="chart chart-radio" role="img" aria-label="Time series of available numeric modem radio metrics"></div>
+        </div>
+        <div class="chart-section connectivity-section">
+          <div class="chart-title"><h3>Reachability</h3><span>Modem and reported internet history</span></div>
+          <div id="connectivity-chart" class="chart chart-connectivity" role="img" aria-label="Time series of modem and available internet reachability"></div>
+        </div>
+        <p class="chart-footnote"><span class="legend-line" aria-hidden="true"></span> Incident start <span class="legend-recovery" aria-hidden="true"></span> Recovery · Missing readings are shown as gaps</p>
+      </section>
+
+      <section class="panel incidents-panel" aria-labelledby="incidents-title">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">EVENT LOG</p>
+            <h2 id="incidents-title">Incidents &amp; recoveries</h2>
+          </div>
+          <span id="incident-count" class="count-badge">0 events</span>
+        </div>
+        <ul id="incident-list" class="incident-list" aria-live="polite"></ul>
+      </section>
+
+      <footer class="page-footer"><span>LINKWATCH</span><span>Data remains on your local network</span></footer>
+    </section>
+  </main>
+`;
+
+function getElement<T extends HTMLElement>(selector: string): T {
+  const element = document.querySelector<T>(selector);
+  if (!element) throw new Error(`Missing dashboard element: ${selector}`);
+  return element;
+}
+
+const authPanel = getElement<HTMLElement>('#auth-panel');
+const dashboard = getElement<HTMLElement>('#dashboard');
+const tokenForm = getElement<HTMLFormElement>('#token-form');
+const tokenInput = getElement<HTMLInputElement>('#api-token');
+const authError = getElement<HTMLElement>('#auth-error');
+const refreshButton = getElement<HTMLButtonElement>('#refresh-button');
+const signoutButton = getElement<HTMLButtonElement>('#signout-button');
+const serviceStatus = getElement<HTMLElement>('#service-status');
+const dataError = getElement<HTMLElement>('#data-error');
+const incidentList = getElement<HTMLUListElement>('#incident-list');
+const rangeCaption = getElement<HTMLElement>('#range-caption');
+
+let client: ApiClient | null = null;
+let rangeHours = 24;
+let disposeCharts: (() => void) | null = null;
+let refreshTimer: number | undefined;
+let requestSequence = 0;
+
+const rangeLabels = new Map([
+  [1, '1 hour'],
+  [6, '6 hours'],
+  [24, '24 hours'],
+  [168, '7 days'],
+  [720, '30 days'],
+]);
+
+function localDateTime(value: string | null): string {
+  if (!value) return 'Unavailable';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return 'Unavailable';
+  return parsed.toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+}
+
+function displayReachability(value: boolean | null): string {
+  if (value === true) return 'Connected';
+  if (value === false) return 'Offline';
+  return 'Unavailable';
+}
+
+function setReachability(element: HTMLElement, value: boolean | null): void {
+  element.textContent = displayReachability(value);
+  element.classList.toggle('is-online', value === true);
+  element.classList.toggle('is-offline', value === false);
+  element.classList.toggle('is-unavailable', value === null);
+}
+
+function updateServiceStatus(label: string, state: 'online' | 'offline' | 'loading'): void {
+  serviceStatus.className = `status-chip state-${state}`;
+  const text = serviceStatus.querySelector('span:last-child');
+  if (text) text.textContent = label;
+}
+
+function renderStatus(status: StatusResponse): void {
+  setReachability(getElement('#modem-status'), status.modem_reachable);
+  setReachability(getElement('#internet-status'), status.internet_available);
+  getElement('#last-sample').textContent = status.last_sample_at
+    ? `Latest sample · ${localDateTime(status.last_sample_at)}`
+    : 'No telemetry sample has been recorded yet';
+  const snapshot = getElement('#signal-snapshot');
+  snapshot.replaceChildren();
+  const metrics = Object.entries(status.metrics)
+    .filter(
+      ([name, value]) =>
+        name.startsWith('device.signal.') &&
+        typeof value === 'number' &&
+        Number.isFinite(value),
+    )
+    .slice(0, 4);
+  if (metrics.length === 0) {
+    const unavailable = document.createElement('span');
+    unavailable.className = 'card-caption';
+    unavailable.textContent = 'Radio metrics unavailable';
+    snapshot.append(unavailable);
+    return;
+  }
+  for (const [name, value] of metrics) {
+    const item = document.createElement('div');
+    item.className = 'snapshot-metric';
+    const label = document.createElement('span');
+    label.textContent = name.split('.').at(-1)?.toUpperCase() ?? 'RADIO';
+    const number = document.createElement('strong');
+    number.textContent = String(value);
+    item.append(label, number);
+    snapshot.append(item);
+  }
+}
+
+function renderIncidents(incidents: Incident[]): void {
+  incidentList.replaceChildren();
+  const visible = [...incidents]
+    .sort(
+      (left, right) =>
+        Date.parse(right.started_at) - Date.parse(left.started_at),
+    )
+    .slice(0, 12);
+  getElement('#incident-count').textContent =
+    `${incidents.length} ${incidents.length === 1 ? 'event' : 'events'}`;
+
+  if (visible.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'incident-empty';
+    empty.textContent = 'No incidents in this time range.';
+    incidentList.append(empty);
+    return;
+  }
+  for (const incident of visible) {
+    const item = document.createElement('li');
+    item.className = 'incident-item';
+    const marker = document.createElement('span');
+    marker.className = `incident-marker ${incident.recovered_at ? 'recovered' : 'open'}`;
+    marker.setAttribute('aria-hidden', 'true');
+    const detail = document.createElement('div');
+    detail.className = 'incident-detail';
+    const title = document.createElement('strong');
+    title.textContent = incident.incident_type
+      ? incident.incident_type[0].toUpperCase() + incident.incident_type.slice(1)
+      : 'Network';
+    const times = document.createElement('span');
+    times.textContent = incident.recovered_at
+      ? `${localDateTime(incident.started_at)} — recovered ${localDateTime(incident.recovered_at)}`
+      : `${localDateTime(incident.started_at)} — ongoing`;
+    const state = document.createElement('span');
+    state.className = `incident-state ${incident.recovered_at ? 'recovered' : 'open'}`;
+    state.textContent = incident.recovered_at ? 'RECOVERED' : 'ONGOING';
+    detail.append(title, times);
+    item.append(marker, detail, state);
+    incidentList.append(item);
+  }
+}
+
+function updateRangeControls(): void {
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.range-button')) {
+    const selected = Number(button.dataset.hours) === rangeHours;
+    button.setAttribute('aria-pressed', String(selected));
+  }
+  rangeCaption.textContent = `Last ${rangeLabels.get(rangeHours)} · local time`;
+}
+
+function currentRange(): [Date, Date] {
+  const end = new Date();
+  return [new Date(end.getTime() - rangeHours * 60 * 60 * 1000), end];
+}
+
+function showAuthError(message: string): void {
+  authError.textContent = message;
+  authError.hidden = false;
+  tokenInput.focus();
+}
+
+function clearRefreshTimer(): void {
+  if (refreshTimer !== undefined) {
+    window.clearInterval(refreshTimer);
+    refreshTimer = undefined;
+  }
+}
+
+function showAuthPanel(message?: string): void {
+  requestSequence += 1;
+  client = null;
+  clearRefreshTimer();
+  disposeCharts?.();
+  disposeCharts = null;
+  dashboard.hidden = true;
+  authPanel.hidden = false;
+  refreshButton.hidden = true;
+  signoutButton.hidden = true;
+  tokenInput.value = '';
+  if (message) showAuthError(message);
+  else {
+    authError.hidden = true;
+    authError.textContent = '';
+  }
+}
+
+function handleApiError(error: unknown): void {
+  if (error instanceof ApiError && error.status === 401) {
+    showAuthPanel('Token rejected. Check it and try again.');
+    return;
+  }
+  dataError.textContent =
+    error instanceof ApiError
+      ? error.message
+      : 'Could not load dashboard data. Please try again.';
+  dataError.hidden = false;
+  updateServiceStatus('Data unavailable', 'offline');
+}
+
+async function loadDashboard(): Promise<void> {
+  const activeClient = client;
+  if (!activeClient) return;
+  const sequence = ++requestSequence;
+  const [start, end] = currentRange();
+  dataError.hidden = true;
+  refreshButton.disabled = true;
+  updateServiceStatus('Refreshing', 'loading');
+
+  try {
+    const [status, samples, incidents] = await Promise.all([
+      activeClient.getStatus(),
+      activeClient.getSamples(start, end),
+      activeClient.getIncidents(start, end),
+    ]);
+    if (sequence !== requestSequence || activeClient !== client) return;
+    renderStatus(status);
+    renderIncidents(incidents);
+    updateServiceStatus('Live', 'online');
+    disposeCharts?.();
+    disposeCharts = renderDashboardCharts(
+      getElement('#radio-chart'),
+      getElement('#connectivity-chart'),
+      transformDashboardData(samples, incidents),
+    );
+  } catch (error) {
+    if (sequence === requestSequence && activeClient === client) {
+      handleApiError(error);
+    }
+  } finally {
+    if (sequence === requestSequence && activeClient === client) {
+      refreshButton.disabled = false;
+    }
+  }
+}
+
+tokenForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const token = tokenInput.value;
+  if (!token.trim()) {
+    showAuthError('Enter your API token to connect.');
+    return;
+  }
+  authError.hidden = true;
+  authError.textContent = '';
+  client = new ApiClient(token);
+  tokenInput.value = '';
+  authPanel.hidden = true;
+  dashboard.hidden = false;
+  refreshButton.hidden = false;
+  signoutButton.hidden = false;
+  updateRangeControls();
+  void loadDashboard();
+  clearRefreshTimer();
+  refreshTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') void loadDashboard();
+  }, 30_000);
+});
+
+refreshButton.addEventListener('click', () => void loadDashboard());
+signoutButton.addEventListener('click', () => showAuthPanel());
+
+for (const button of document.querySelectorAll<HTMLButtonElement>('.range-button')) {
+  button.addEventListener('click', () => {
+    const selected = Number(button.dataset.hours);
+    if (!rangeLabels.has(selected)) return;
+    rangeHours = selected;
+    updateRangeControls();
+    void loadDashboard();
+  });
+}
+
+for (const button of document.querySelectorAll<HTMLButtonElement>('.export-button')) {
+  button.addEventListener('click', async () => {
+    if (!client) return;
+    const kind = button.dataset.export;
+    if (kind !== 'samples' && kind !== 'incidents') return;
+    const activeClient = client;
+    const [start, end] = currentRange();
+    button.disabled = true;
+    try {
+      const blob = await activeClient.exportCsv(kind, start, end);
+      if (activeClient !== client) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${kind}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      if (activeClient === client) handleApiError(error);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+window.addEventListener('beforeunload', () => {
+  clearRefreshTimer();
+  disposeCharts?.();
+});
