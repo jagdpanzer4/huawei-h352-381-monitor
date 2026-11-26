@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildReachabilityLanes,
   buildTelemetrySnapshot,
+  buildTelemetryChartSeries,
+  formatTelemetryValue,
   normalizeTelemetryMetric,
   transformDashboardData,
   type ChartSeries,
@@ -348,6 +350,52 @@ describe('transformDashboardData', () => {
       .toEqual([0, null, 50, 100]);
     expect(normalizeTelemetryMetric({ ...metric, direction: 'lower' }).data.map(([, value]) => value))
       .toEqual([100, null, 50, 0]);
+  });
+
+  it('builds a normalized chart series only for selected telemetry keys', () => {
+    const radio: TelemetryMetric = {
+      key: 'device.signal.rsrp',
+      label: 'RSRP',
+      group: 'radio',
+      unit: 'dBm',
+      direction: 'higher',
+      data: [
+        ['2026-11-26T10:00:00Z', -100],
+        ['2026-11-26T10:01:00Z', null],
+        ['2026-11-26T10:02:00Z', -80],
+      ],
+    };
+    const transfer: TelemetryMetric = {
+      ...radio,
+      key: 'monitoring.traffic_statistics.CurrentDownloadRate',
+      label: 'Download',
+      group: 'transfer',
+      unit: 'bps',
+      data: [
+        ['2026-11-26T10:00:00Z', 100],
+        ['2026-11-26T10:01:00Z', 200],
+        ['2026-11-26T10:02:00Z', 300],
+      ],
+    };
+
+    expect(buildTelemetryChartSeries([radio, transfer], new Set([transfer.key])))
+      .toEqual([{
+        key: transfer.key,
+        name: 'Download',
+        data: [
+          ['2026-11-26T10:00:00Z', 0],
+          ['2026-11-26T10:01:00Z', 50],
+          ['2026-11-26T10:02:00Z', 100],
+        ],
+      }]);
+  });
+
+  it('formats radio units and transfer rates using base-1000 display units', () => {
+    expect(formatTelemetryValue(-87.25, 'dBm')).toBe('-87.25 dBm');
+    expect(formatTelemetryValue(0, '')).toBe('0');
+    expect(formatTelemetryValue(840, 'bps')).toBe('840 b/s');
+    expect(formatTelemetryValue(1250, 'bps')).toBe('1.25 kbit/s');
+    expect(formatTelemetryValue(2500000, 'bps')).toBe('2.5 Mbit/s');
   });
 
   it('classifies trend direction using recent and preceding five-value medians', () => {

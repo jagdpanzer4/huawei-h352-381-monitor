@@ -1,5 +1,13 @@
 import { ApiClient, ApiError, type Incident, type StatusResponse } from './api';
-import { renderDashboardCharts, transformDashboardData } from './charts';
+import {
+  buildTelemetrySnapshot,
+  renderDashboardCharts,
+  transformDashboardData,
+  type DashboardChartController,
+  type DashboardChartData,
+  type SnapshotMetric,
+  type TelemetryMetric,
+} from './charts';
 import { availableRanges, rangeBounds, selectDefaultRange } from './ranges';
 import './style.css';
 
@@ -87,9 +95,18 @@ app.innerHTML = `
           </div>
           <p id="range-caption" class="range-caption">Last 24 hours · local time</p>
         </div>
-        <div class="chart-section">
-          <div class="chart-title"><h3>Radio metrics</h3><span>Available numeric measurements</span></div>
-          <div id="radio-chart" class="chart chart-radio" role="img" aria-label="Time series of available numeric modem radio metrics"></div>
+        <div class="telemetry-workbench">
+          <fieldset id="metric-controls" class="metric-controls">
+            <legend>Telemetry metrics</legend>
+            <div id="radio-metric-controls" class="metric-group"></div>
+            <div id="transfer-metric-controls" class="metric-group"></div>
+          </fieldset>
+          <div class="telemetry-chart-column">
+            <div class="telemetry-chart-scroll">
+              <div id="telemetry-chart" class="chart chart-telemetry" role="img"
+                aria-label="Selected modem radio and data transfer metrics"></div>
+            </div>
+          </div>
         </div>
         <div class="chart-section connectivity-section">
           <div class="chart-title"><h3>Reachability</h3><span>Modem and independent internet probes</span></div>
@@ -135,7 +152,11 @@ const rangeCaption = getElement<HTMLElement>('#range-caption');
 let client: ApiClient | null = null;
 let rangeHours = 24;
 let retentionDays: number | null = null;
-let disposeCharts: (() => void) | null = null;
+let chartController: DashboardChartController | null = null;
+let currentChartData: DashboardChartData | null = null;
+const selectedMetricKeys = new Set<string>();
+const knownMetricKeys = new Set<string>();
+let metricControlSignature: string | null = null;
 let refreshTimer: number | undefined;
 let requestSequence = 0;
 
@@ -176,7 +197,7 @@ function updateServiceStatus(label: string, state: 'online' | 'offline' | 'loadi
   if (text) text.textContent = label;
 }
 
-function renderStatus(status: StatusResponse): void {
+function renderStatus(status: StatusResponse, metrics: SnapshotMetric[]): void {
   setReachability(getElement('#modem-status'), status.modem_reachable);
   setReachability(getElement('#internet-status'), status.internet_available);
   getElement('#last-sample').textContent = status.last_sample_at
@@ -184,29 +205,46 @@ function renderStatus(status: StatusResponse): void {
     : 'No telemetry sample has been recorded yet';
   const snapshot = getElement('#signal-snapshot');
   snapshot.replaceChildren();
-  const metrics = Object.entries(status.metrics)
-    .filter(
-      ([name, value]) =>
-        name.startsWith('device.signal.') &&
-        typeof value === 'number' &&
-        Number.isFinite(value),
-    )
-    .slice(0, 4);
   if (metrics.length === 0) {
     const unavailable = document.createElement('span');
     unavailable.className = 'card-caption';
-    unavailable.textContent = 'Radio metrics unavailable';
+    unavailable.textContent = 'No variable radio metrics are available for this range.';
     snapshot.append(unavailable);
     return;
   }
-  for (const [name, value] of metrics) {
+  const trendLabels: Record<SnapshotMetric['trend'], string> = {
+    'strong-improvement': 'Strong improvement',
+    improving: 'Improving',
+    stable: 'Stable',
+    worsening: 'Worsening',
+    'strong-degradation': 'Strong degradation',
+    'insufficient-history': 'Insufficient history',
+  };
+  const levelLabels: Record<SnapshotMetric['level'], string> = {
+    'above-typical': 'Above typical',
+    typical: 'Typical',
+    'below-typical': 'Below typical',
+  };
+  for (const metric of metrics) {
     const item = document.createElement('div');
     item.className = 'snapshot-metric';
+    item.setAttribute('role', 'group');
+    item.setAttribute(
+      'aria-label',
+      `${metric.label}: latest value ${metric.value} ${metric.unit}; trend ${trendLabels[metric.trend]}; relative level ${levelLabels[metric.level]}`,
+    );
     const label = document.createElement('span');
-    label.textContent = name.split('.').at(-1)?.toUpperCase() ?? 'RADIO';
+    label.className = 'snapshot-label';
+    label.textContent = metric.label;
     const number = document.createElement('strong');
-    number.textContent = String(value);
-    item.append(label, number);
+    number.textContent = `${metric.value}${metric.unit ? ` ${metric.unit}` : ''}`;
+    const trend = document.createElement('span');
+    trend.className = `snapshot-trend trend-${metric.trend}`;
+    trend.textContent = trendLabels[metric.trend];
+    const level = document.createElement('span');
+    level.className = 'snapshot-level';
+    level.textContent = levelLabels[metric.level];
+    item.append(label, number, trend, level);
     snapshot.append(item);
   }
 }
@@ -269,6 +307,116 @@ function currentRange(): [Date, Date] {
   return rangeBounds(rangeHours, retentionDays);
 }
 
+function updateMetricGroupCheckboxes(): void {
+  for (const group of ['radio', 'transfer'] as const) {
+    const container = getElement<HTMLElement>(`#${group}-metric-controls`);
+    const groupMetrics = currentChartData?.telemetryMetrics.filter(
+      (metric) => metric.group === group,
+    ) ?? [];
+    const selectedCount = groupMetrics.filter((metric) =>
+      selectedMetricKeys.has(metric.key),
+    ).length;
+    const groupCheckbox = container.querySelector<HTMLInputElement>(
+      '[data-select-group]',
+    );
+    if (groupCheckbox) {
+      groupCheckbox.checked =
+        groupMetrics.length > 0 && selectedCount === groupMetrics.length;
+      groupCheckbox.indeterminate =
+        selectedCount > 0 && selectedCount < groupMetrics.length;
+    }
+    for (const checkbox of container.querySelectorAll<HTMLInputElement>(
+      '[data-metric-key]',
+    )) {
+      checkbox.checked = selectedMetricKeys.has(checkbox.dataset.metricKey ?? '');
+    }
+  }
+}
+
+function updateChartSelection(): void {
+  if (currentChartData) {
+    chartController?.update(currentChartData, selectedMetricKeys);
+  }
+}
+
+function renderMetricControls(metrics: TelemetryMetric[]): void {
+  const signature = metrics.map((metric) => `${metric.group}:${metric.key}`).join('\0');
+  if (signature === metricControlSignature) {
+    updateMetricGroupCheckboxes();
+    return;
+  }
+  metricControlSignature = signature;
+  const groups = [
+    { key: 'radio', label: 'Radio' },
+    { key: 'transfer', label: 'Data transfer' },
+  ] as const;
+  for (const group of groups) {
+    const container = getElement<HTMLElement>(`#${group.key}-metric-controls`);
+    const groupMetrics = metrics.filter((metric) => metric.group === group.key);
+    const headingId = `${group.key}-metrics-title`;
+    container.setAttribute('role', 'group');
+    container.setAttribute('aria-labelledby', headingId);
+    container.replaceChildren();
+
+    const heading = document.createElement('div');
+    heading.className = 'metric-group-heading';
+    const title = document.createElement('h3');
+    title.id = headingId;
+    title.textContent = group.label;
+    const selectAllLabel = document.createElement('label');
+    selectAllLabel.className = 'metric-select-all';
+    const selectAll = document.createElement('input');
+    selectAll.type = 'checkbox';
+    selectAll.dataset.selectGroup = group.key;
+    selectAll.setAttribute('aria-label', `Select all ${group.label} metrics`);
+    selectAll.disabled = groupMetrics.length === 0;
+    selectAllLabel.append(selectAll, document.createTextNode('All'));
+    heading.append(title, selectAllLabel);
+    container.append(heading);
+
+    if (groupMetrics.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'metric-empty';
+      empty.textContent = group.key === 'transfer'
+        ? 'Variable transfer data is not yet available.'
+        : 'No variable radio metrics are available for this range.';
+      container.append(empty);
+      continue;
+    }
+
+    for (const metric of groupMetrics) {
+      const label = document.createElement('label');
+      label.className = 'metric-option';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.dataset.metricKey = metric.key;
+      checkbox.setAttribute(
+        'aria-label',
+        `${metric.label}${metric.unit ? ` (${metric.unit})` : ''}`,
+      );
+      checkbox.checked = selectedMetricKeys.has(metric.key);
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) selectedMetricKeys.add(metric.key);
+        else selectedMetricKeys.delete(metric.key);
+        updateMetricGroupCheckboxes();
+        updateChartSelection();
+      });
+      label.append(checkbox, document.createTextNode(metric.label));
+      container.append(label);
+    }
+
+    selectAll.addEventListener('change', () => {
+      for (const metric of groupMetrics) {
+        if (selectAll.checked) selectedMetricKeys.add(metric.key);
+        else selectedMetricKeys.delete(metric.key);
+      }
+      updateMetricGroupCheckboxes();
+      updateChartSelection();
+    });
+  }
+  updateMetricGroupCheckboxes();
+}
+
 function showAuthError(message: string): void {
   authError.textContent = message;
   authError.hidden = false;
@@ -287,8 +435,9 @@ function showAuthPanel(message?: string): void {
   client = null;
   retentionDays = null;
   clearRefreshTimer();
-  disposeCharts?.();
-  disposeCharts = null;
+  chartController?.dispose();
+  chartController = null;
+  currentChartData = null;
   dashboard.hidden = true;
   authPanel.hidden = false;
   refreshButton.hidden = true;
@@ -338,15 +487,38 @@ async function loadDashboard(): Promise<void> {
       activeClient.getProbes(start, end),
     ]);
     if (sequence !== requestSequence || activeClient !== client) return;
-    renderStatus(status);
-    renderIncidents(incidents);
-    updateServiceStatus('Live', 'online');
-    disposeCharts?.();
-    disposeCharts = renderDashboardCharts(
-      getElement('#radio-chart'),
-      getElement('#connectivity-chart'),
-      transformDashboardData(samples, incidents, probes, status.probe_interval_seconds),
+    const chartData = transformDashboardData(
+      samples,
+      incidents,
+      probes,
+      status.probe_interval_seconds,
     );
+    for (const metric of chartData.telemetryMetrics) {
+      if (!knownMetricKeys.has(metric.key)) {
+        selectedMetricKeys.add(metric.key);
+        knownMetricKeys.add(metric.key);
+      }
+    }
+    currentChartData = chartData;
+    renderStatus(
+      status,
+      buildTelemetrySnapshot(
+        chartData.telemetryMetrics.filter((metric) => metric.group === 'radio'),
+      ),
+    );
+    renderIncidents(incidents);
+    renderMetricControls(chartData.telemetryMetrics);
+    updateServiceStatus('Live', 'online');
+    if (chartController) {
+      chartController.update(chartData, selectedMetricKeys);
+    } else {
+      chartController = renderDashboardCharts(
+        getElement('#telemetry-chart'),
+        getElement('#connectivity-chart'),
+        chartData,
+        selectedMetricKeys,
+      );
+    }
   } catch (error) {
     if (sequence === requestSequence && activeClient === client) {
       handleApiError(error);
@@ -421,5 +593,5 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('.export-butto
 
 window.addEventListener('beforeunload', () => {
   clearRefreshTimer();
-  disposeCharts?.();
+  chartController?.dispose();
 });

@@ -48,12 +48,14 @@ a:focus-visible {
 
 .shell {
   width: min(1120px, calc(100% - 48px));
+  min-width: 0;
   margin: 0 auto;
   padding: 28px 0 36px;
 }
 
 .topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   min-height: 44px;
@@ -112,6 +114,7 @@ a:focus-visible {
 
 .topbar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -295,6 +298,7 @@ h3 {
 
 .page-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: end;
   justify-content: space-between;
   gap: 20px;
@@ -366,6 +370,7 @@ h3 {
 
 .status-card,
 .panel {
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 13px;
   background: linear-gradient(155deg, rgb(19 33 51 / 92%), rgb(16 29 45 / 92%));
@@ -435,18 +440,21 @@ h3 {
 }
 
 .signal-snapshot {
-  display: flex;
-  gap: 16px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 9px;
   margin-top: 13px;
 }
 
 .snapshot-metric {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 3px;
 }
 
-.snapshot-metric span {
+.snapshot-label,
+.snapshot-level {
   color: var(--soft);
   font-family: ui-monospace, monospace;
   font-size: 9px;
@@ -454,8 +462,41 @@ h3 {
 
 .snapshot-metric strong {
   color: #f0c083;
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
+}
+
+.snapshot-trend {
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.trend-strong-improvement {
+  color: #c4e879;
+}
+
+.trend-improving {
+  color: #52d4a3;
+}
+
+.trend-stable {
+  color: var(--amber);
+}
+
+.trend-worsening {
+  color: var(--red);
+}
+
+.trend-strong-degradation {
+  color: #c05b76;
+}
+
+.trend-insufficient-history {
+  color: var(--muted);
+}
+
+.snapshot-level {
+  font-family: inherit;
 }
 
 .panel {
@@ -465,6 +506,7 @@ h3 {
 
 .panel-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -477,6 +519,7 @@ h3 {
 
 .export-actions {
   display: flex;
+  min-width: 0;
   flex-wrap: wrap;
   justify-content: end;
   gap: 8px;
@@ -490,6 +533,7 @@ h3 {
 
 .range-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -552,7 +596,101 @@ h3 {
 
 .chart {
   width: 100%;
+  min-width: 0;
   min-height: 250px;
+}
+
+.telemetry-workbench {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(175px, 0.68fr) minmax(0, 1.8fr);
+  gap: 18px;
+  padding-top: 12px;
+}
+
+.metric-controls {
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+
+.metric-controls legend {
+  padding: 0 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.metric-group + .metric-group {
+  margin-top: 16px;
+  padding-top: 13px;
+  border-top: 1px solid var(--line);
+}
+
+.metric-group-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.metric-group-heading h3 {
+  font-size: 12px;
+}
+
+.metric-select-all,
+.metric-option {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  color: #cbd6e3;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.metric-select-all {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.metric-option {
+  padding: 5px 0;
+  overflow-wrap: anywhere;
+}
+
+.metric-controls input {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  accent-color: var(--teal);
+}
+
+.metric-controls input:disabled {
+  cursor: not-allowed;
+}
+
+.metric-empty {
+  margin: 0;
+  color: var(--soft);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.telemetry-chart-column,
+.telemetry-chart-scroll {
+  min-width: 0;
+}
+
+.telemetry-chart-scroll {
+  overflow-x: auto;
+}
+
+.chart-telemetry {
+  min-height: 290px;
 }
 
 .chart-connectivity {
@@ -567,6 +705,7 @@ h3 {
 
 .chart-footnote {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
   margin: 2px 0 0;
@@ -670,6 +809,7 @@ h3 {
 
 .page-footer {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   padding: 13px 3px;
   color: var(--soft);
@@ -702,7 +842,7 @@ h3 {
   }
 
   .status-grid {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .signal-card {
@@ -748,8 +888,7 @@ h3 {
   }
 
   .signal-snapshot {
-    flex-wrap: wrap;
-    gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .panel-heading {
@@ -781,6 +920,15 @@ h3 {
 
   .chart {
     min-height: 215px;
+  }
+
+  .telemetry-workbench {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 13px;
+  }
+
+  .chart-telemetry {
+    min-width: 720px;
   }
 
   .chart-connectivity {

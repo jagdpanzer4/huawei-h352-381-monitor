@@ -83,6 +83,11 @@ export interface DashboardChartData {
   markers: TimelineMarker[];
 }
 
+export interface DashboardChartController {
+  update(data: DashboardChartData, selectedMetricKeys: ReadonlySet<string>): void;
+  dispose(): void;
+}
+
 const telemetryDefinitions = [
   {
     key: 'device.signal.rsrp',
@@ -377,6 +382,34 @@ export function normalizeTelemetryMetric(metric: TelemetryMetric): ChartSeries {
   };
 }
 
+export interface NormalizedTelemetrySeries extends ChartSeries {
+  key: string;
+}
+
+export function buildTelemetryChartSeries(
+  metrics: TelemetryMetric[],
+  selectedMetricKeys: ReadonlySet<string>,
+): NormalizedTelemetrySeries[] {
+  return metrics
+    .filter((metric) => selectedMetricKeys.has(metric.key))
+    .map((metric) => ({
+      key: metric.key,
+      name: metric.label,
+      data: normalizeTelemetryMetric(metric).data,
+    }));
+}
+
+export function formatTelemetryValue(value: number, unit: string): string {
+  const compact = (number: number): string =>
+    String(Number(number.toFixed(2)));
+  if (unit === 'bps') {
+    if (value >= 1_000_000) return `${compact(value / 1_000_000)} Mbit/s`;
+    if (value >= 1_000) return `${compact(value / 1_000)} kbit/s`;
+    return `${compact(value)} b/s`;
+  }
+  return unit ? `${compact(value)} ${unit}` : compact(value);
+}
+
 function classifyTrend(
   values: number[],
   direction: MetricDirection,
@@ -490,8 +523,13 @@ function baseChartOptions(
   series: SeriesOption[],
   markers: TimelineMarker[],
   emptyText: string,
-  formatTooltipValue: (seriesName: string, value: number) => string = (
+  formatTooltipValue: (
+    seriesName: string,
+    timestamp: string | number | Date,
+    value: number,
+  ) => string = (
     _seriesName,
+    _timestamp,
     value,
   ) => String(value),
 ): EChartsOption {
@@ -530,10 +568,12 @@ function baseChartOptions(
             const value = Array.isArray(pointValue) ? pointValue[1] : pointValue;
             const seriesName =
               typeof item.seriesName === 'string' ? item.seriesName : '';
+            const seriesKey =
+              typeof item.seriesId === 'string' ? item.seriesId : seriesName;
             const marker = typeof item.marker === 'string' ? item.marker : '';
             return typeof value !== 'number' || !Number.isFinite(value)
               ? ''
-              : `<div>${marker}${escapeHtml(seriesName)}: <strong>${escapeHtml(formatTooltipValue(seriesName, value))}</strong></div>`;
+              : `<div>${marker}${escapeHtml(seriesName)}: <strong>${escapeHtml(formatTooltipValue(seriesKey, axisValue, value))}</strong></div>`;
           })
           .filter(Boolean)
           .join('');
@@ -580,91 +620,153 @@ function baseChartOptions(
 }
 
 export function renderDashboardCharts(
-  radioElement: HTMLElement,
+  telemetryElement: HTMLElement,
   connectivityElement: HTMLElement,
   data: DashboardChartData,
-): () => void {
-  const radioChart = echarts.init(radioElement, undefined, { renderer: 'canvas' });
+  selectedMetricKeys: ReadonlySet<string>,
+): DashboardChartController {
+  const telemetryChart = echarts.init(telemetryElement, undefined, { renderer: 'canvas' });
   const connectivityChart = echarts.init(connectivityElement, undefined, {
     renderer: 'canvas',
   });
 
-  const radioSeries: SeriesOption[] = data.telemetryMetrics.map(
-    (metric, index) => ({
-      ...normalizeTelemetryMetric(metric),
-      name: metric.label,
+  const setOptions = (
+    chartData: DashboardChartData,
+    selectedKeys: ReadonlySet<string>,
+  ): void => {
+    const telemetryMetricsByKey = new Map(
+      chartData.telemetryMetrics.map((metric) => [metric.key, metric]),
+    );
+    const telemetrySeries: SeriesOption[] = buildTelemetryChartSeries(
+      chartData.telemetryMetrics,
+      selectedKeys,
+    ).map((series, index) => ({
+      ...series,
+      id: series.key,
       type: 'line',
       showSymbol: false,
       connectNulls: false,
       smooth: 0.18,
       lineStyle: { width: 2 },
       itemStyle: { color: colors[index % colors.length] },
-    }),
-  );
-  const reachabilityLanes = buildReachabilityLanes(data.connectivitySeries);
-  const connectivitySeries: SeriesOption[] = reachabilityLanes.map(
-    (lane, index) => ({
-      name: lane.name,
-      type: 'line',
-      step: 'end',
-      showSymbol: false,
-      connectNulls: false,
-      lineStyle: { width: 12 },
-      itemStyle: { color: lane.color },
-      data: lane.data,
-      markLine: index === 0 ? markerLines(data.markers) : undefined,
-    }),
-  );
-
-  radioChart.setOption(
-    baseChartOptions(
-      radioSeries,
-      data.markers,
-      'No variable telemetry for this range',
-    ),
-  );
-  connectivityChart.setOption({
-    ...baseChartOptions(
-      connectivitySeries,
-      data.markers,
-      'No connectivity history for this range',
-      () => 'Reachable',
-    ),
-    grid: { top: 34, right: 24, bottom: 36, left: 140 },
-    legend: {
-      show: connectivitySeries.length > 1,
-      top: 0,
-      right: 16,
-      textStyle: { color: '#91a4bb' },
-    },
-    yAxis: {
-      type: 'value',
-      min: -0.5,
-      max: Math.max(reachabilityLanes.length - 0.5, 0.5),
-      interval: 1,
-      inverse: true,
-      axisLabel: {
-        color: '#91a4bb',
-        width: 108,
-        overflow: 'truncate',
-        formatter: (value: number) => reachabilityLanes[value]?.name ?? '',
+    }));
+    const reachabilityLanes = buildReachabilityLanes(chartData.connectivitySeries);
+    const connectivitySeries: SeriesOption[] = reachabilityLanes.map(
+      (lane, index) => ({
+        name: lane.name,
+        type: 'line',
+        step: 'end',
+        showSymbol: false,
+        connectNulls: false,
+        lineStyle: { width: 12 },
+        itemStyle: { color: lane.color },
+        data: lane.data,
+        markLine: index === 0 ? markerLines(chartData.markers) : undefined,
+      }),
+    );
+    const telemetryOptions = baseChartOptions(
+      telemetrySeries,
+      chartData.markers,
+      'No selected telemetry metrics for this range',
+      (key, timestamp, normalizedValue) => {
+        const metric = telemetryMetricsByKey.get(key);
+        if (!metric) return String(normalizedValue);
+        const timestampMs = timestamp instanceof Date
+          ? timestamp.getTime()
+          : typeof timestamp === 'number'
+            ? timestamp
+            : Date.parse(timestamp);
+        const point = metric.data.find(
+          ([pointTimestamp]) => Date.parse(pointTimestamp) === timestampMs,
+        );
+        const rawValue = point?.[1];
+        return isFiniteNumber(rawValue)
+          ? formatTelemetryValue(rawValue, metric.unit)
+          : String(normalizedValue);
       },
-      axisLine: { show: false },
-      axisTick: { show: false },
-      splitLine: { show: false },
-    },
-  });
+    );
+    telemetryChart.setOption({
+      ...telemetryOptions,
+      yAxis: {
+        type: 'value',
+        min: 0,
+        max: 100,
+        interval: 20,
+        name: 'Relative level (0–100)',
+        nameLocation: 'middle',
+        nameGap: 38,
+        nameTextStyle: { color: '#91a4bb' },
+        axisLabel: { color: '#91a4bb' },
+        axisLine: { show: false },
+        splitLine: { lineStyle: { color: '#24364d', type: 'dashed' } },
+      },
+    }, { notMerge: true });
+    connectivityChart.setOption({
+      ...baseChartOptions(
+        connectivitySeries,
+        chartData.markers,
+        'No connectivity history for this range',
+        () => 'Reachable',
+      ),
+      grid: { top: 34, right: 24, bottom: 36, left: 140 },
+      legend: {
+        show: connectivitySeries.length > 1,
+        top: 0,
+        right: 16,
+        textStyle: { color: '#91a4bb' },
+      },
+      yAxis: {
+        type: 'value',
+        min: -0.5,
+        max: Math.max(reachabilityLanes.length - 0.5, 0.5),
+        interval: 1,
+        inverse: true,
+        axisLabel: {
+          color: '#91a4bb',
+          width: 108,
+          overflow: 'truncate',
+          formatter: (value: number) => reachabilityLanes[value]?.name ?? '',
+        },
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: { show: false },
+      },
+    }, { notMerge: true });
+  };
+  setOptions(data, selectedMetricKeys);
 
+  let resizeFrame: number | undefined;
+  let disposed = false;
+  function scheduleResize(): void {
+    if (resizeFrame !== undefined) return;
+    resizeFrame = window.requestAnimationFrame(() => {
+      resizeFrame = undefined;
+      if (disposed) return;
+      telemetryChart.resize();
+      connectivityChart.resize();
+    });
+  }
   const resizeObserver = new ResizeObserver(() => {
-    radioChart.resize();
-    connectivityChart.resize();
+    scheduleResize();
   });
-  resizeObserver.observe(radioElement);
+  resizeObserver.observe(telemetryElement);
   resizeObserver.observe(connectivityElement);
+  window.addEventListener('resize', scheduleResize);
 
-  return () => {
-    resizeObserver.disconnect();
-    radioChart.dispose();
-    connectivityChart.dispose();
+  return {
+    update(chartData, selectedKeys) {
+      setOptions(chartData, selectedKeys);
+    },
+    dispose() {
+      disposed = true;
+      resizeObserver.disconnect();
+      window.removeEventListener('resize', scheduleResize);
+      if (resizeFrame !== undefined) {
+        window.cancelAnimationFrame(resizeFrame);
+        resizeFrame = undefined;
+      }
+      telemetryChart.dispose();
+      connectivityChart.dispose();
+    },
   };
 }
