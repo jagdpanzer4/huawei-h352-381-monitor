@@ -16,6 +16,7 @@ _READS = (
     ("device.information", ("device", "information")),
     ("device.signal", ("device", "signal")),
     ("monitoring.status", ("monitoring", "status")),
+    ("monitoring.traffic_statistics", ("monitoring", "traffic_statistics")),
     ("net.net_mode", ("net", "net_mode")),
     ("net.current_plmn", ("net", "current_plmn")),
 )

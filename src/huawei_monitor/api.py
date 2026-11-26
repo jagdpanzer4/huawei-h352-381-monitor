@@ -25,6 +25,7 @@ from huawei_monitor.monitor import Monitor
 MetricValue = str | int | float | bool | None
 _METRIC_FIELD = re.compile(
     r"(?:device\.information|device\.signal|monitoring\.status|"
+    r"monitoring\.traffic_statistics|"
     r"net\.net_mode|net\.current_plmn)(?:\.[A-Za-z0-9_]+)+\Z"
 )
 _BEARER_AUTH = HTTPBearer(auto_error=False)

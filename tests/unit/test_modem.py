@@ -21,7 +21,8 @@ def make_client() -> SimpleNamespace:
             signal=lambda: {"rsrp": -82, "rsrq": -11.5},
         ),
         monitoring=SimpleNamespace(
-            status=lambda: {"CurrentConnectTime": 120, "TotalUpload": 7}
+            status=lambda: {"CurrentConnectTime": 120, "TotalUpload": 7},
+            traffic_statistics=lambda: {},
         ),
         net=SimpleNamespace(
             net_mode=lambda: {"NetworkMode": "5G"},
@@ -57,6 +58,41 @@ def test_read_flattens_available_fields_with_stable_namespaced_keys() -> None:
         "net.current_plmn.Numeric": "00101",
     }
     assert snapshot.read_errors == {}
+
+
+def test_read_includes_traffic_statistics_with_namespaced_keys() -> None:
+    client = make_client()
+    client.monitoring.traffic_statistics = lambda: {
+        "CurrentDownloadRate": "125",
+        "CurrentUploadRate": "8",
+    }
+
+    with (
+        patch("huawei_monitor.modem.Connection"),
+        patch("huawei_monitor.modem.Client", return_value=client),
+    ):
+        snapshot = ModemReader("http://router", "user", "secret").read()
+
+    assert snapshot.metrics["monitoring.traffic_statistics.CurrentDownloadRate"] == "125"
+    assert snapshot.metrics["monitoring.traffic_statistics.CurrentUploadRate"] == "8"
+
+
+def test_unsupported_traffic_statistics_does_not_disrupt_other_reads() -> None:
+    client = make_client()
+
+    def unsupported() -> dict[str, object]:
+        raise ResponseErrorNotSupportedException("unsupported response", 100002)
+
+    client.monitoring.traffic_statistics = unsupported
+    with (
+        patch("huawei_monitor.modem.Connection"),
+        patch("huawei_monitor.modem.Client", return_value=client),
+    ):
+        snapshot = ModemReader("http://router", "user", "secret").read()
+
+    assert "monitoring.status.CurrentConnectTime" in snapshot.metrics
+    assert "device.signal.rsrp" in snapshot.metrics
+    assert snapshot.read_errors["monitoring.traffic_statistics"] == "not supported"
 
 
 def test_unsupported_response_marks_only_its_group_unavailable() -> None:

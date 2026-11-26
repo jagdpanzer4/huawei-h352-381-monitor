@@ -66,6 +66,40 @@ def test_samples_filter_fields_and_paginate(api_client, auth_headers):
     }
 
 
+def test_samples_filter_traffic_statistics_rate_fields(api_client, auth_headers):
+    client, database, _ = api_client
+    start, end = bounds()
+    sample = SampleRecord(
+        timestamp=start + timedelta(minutes=1),
+        modem_reachable=True,
+        metrics={
+            "monitoring.traffic_statistics.CurrentDownloadRate": "125",
+            "monitoring.traffic_statistics.CurrentUploadRate": "8",
+            "monitoring.status.CurrentConnectTime": 120,
+        },
+    )
+    asyncio.run(database.save_sample(sample))
+
+    response = client.get(
+        "/api/v1/samples",
+        params=params(
+            start,
+            end,
+            fields=(
+                "monitoring.traffic_statistics.CurrentDownloadRate,"
+                "monitoring.traffic_statistics.CurrentUploadRate"
+            ),
+        ),
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["metrics"] == {
+        "monitoring.traffic_statistics.CurrentDownloadRate": "125",
+        "monitoring.traffic_statistics.CurrentUploadRate": "8",
+    }
+
+
 def test_probes_require_auth_and_filter_range_and_page(api_client, auth_headers):
     client, database, _ = api_client
     start, end = bounds()
