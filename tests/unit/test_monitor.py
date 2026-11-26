@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import sqlite3
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -12,6 +13,7 @@ from huawei_monitor.config import Settings
 from huawei_monitor.db import Database
 from huawei_monitor.models import ModemSnapshot, ProbeCheck, SampleRecord
 from huawei_monitor.monitor import Monitor
+from huawei_monitor.traffic import WARSAW, day_bounds
 
 
 def _settings(**overrides: object) -> Settings:
@@ -39,6 +41,96 @@ class _Reader:
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
+
+
+@pytest.mark.asyncio
+async def test_poll_finalizes_previous_warsaw_day_once_after_restart(database: Database) -> None:
+    today = datetime.now(WARSAW).date()
+    previous_day = today - timedelta(days=1)
+    start, end = day_bounds(previous_day)
+    key = "monitoring.traffic_statistics."
+    for timestamp, download, upload in [
+        (start + timedelta(seconds=30), 100, 20),
+        (start + timedelta(seconds=90), 140, 30),
+        (end - timedelta(seconds=30), 160, 35),
+    ]:
+        await database.save_sample(SampleRecord(
+            timestamp=timestamp, modem_reachable=True,
+            metrics={key + "TotalDownload": download, key + "TotalUpload": upload},
+        ))
+    monitor = Monitor(_settings(), database, modem_reader=_Reader(ModemSnapshot(
+        timestamp=end + timedelta(seconds=30),
+        metrics={key + "TotalDownload": 170, key + "TotalUpload": 40},
+    )))
+    await monitor.run_modem_poll()
+    records = await database.get_daily_traffic(previous_day.isoformat(), previous_day.isoformat())
+    assert len(records) == 1
+    assert records[0]["download_bytes"] == 60
+    assert records[0]["upload_bytes"] == 15
+    assert records[0]["download_partial"] is True
+    assert records[0]["upload_partial"] is True
+
+
+@pytest.mark.asyncio
+async def test_poll_separates_static_device_information_from_dynamic_samples(
+    database: Database,
+) -> None:
+    now = datetime.now(UTC)
+    reader = _Reader(ModemSnapshot(timestamp=now, metrics={
+        "device.information.DeviceName": "H352-381",
+        "device.information.SoftwareVersion": "1",
+        "device.information.Imei": "123456",
+        "device.information.uptime": "1234",
+        "device.information.WanIPAddress": "192.0.2.1",
+        "device.signal.rsrp": "-90",
+    }))
+    monitor = Monitor(_settings(), database, modem_reader=reader)
+    sample = await monitor.run_modem_poll()
+    assert "device.information.Imei" not in sample.metrics
+    assert "device.information.SoftwareVersion" not in sample.metrics
+    assert sample.metrics["device.information.uptime"] == "1234"
+    assert sample.metrics["device.information.WanIPAddress"] == "192.0.2.1"
+    assert (await database.get_device_information())["values"]["Imei"] == "123456"
+
+
+@pytest.mark.asyncio
+async def test_information_read_retries_when_first_response_has_no_values(
+    database: Database,
+) -> None:
+    now = datetime.now(UTC)
+    reader = _Reader(ModemSnapshot(timestamp=now, metrics={
+        "device.information.DeviceName": None,
+        "device.information.uptime": "10",
+    }))
+    monitor = Monitor(_settings(), database, modem_reader=reader)
+    await monitor.run_modem_poll()
+    reader.result = ModemSnapshot(timestamp=now + timedelta(seconds=60), metrics={
+        "device.information.DeviceName": "H352-381",
+        "device.information.uptime": "70",
+    })
+    await monitor.run_modem_poll()
+    assert (await database.get_device_information())["values"]["DeviceName"] == "H352-381"
+
+
+@pytest.mark.asyncio
+async def test_reboot_rejects_duplicate_while_request_is_in_flight(database: Database) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class Reader:
+        def reboot(self) -> None:
+            started.set()
+            release.wait(timeout=2)
+
+    monitor = Monitor(_settings(), database, modem_reader=Reader())
+    task = asyncio.create_task(monitor.reboot())
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        with pytest.raises(RuntimeError, match="already in progress"):
+            await monitor.reboot()
+    finally:
+        release.set()
+        await task
 
 
 @pytest.mark.asyncio

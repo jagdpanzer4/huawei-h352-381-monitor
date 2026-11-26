@@ -27,10 +27,19 @@ docker compose up -d --build
 ```
 
 For networks that intercept TLS with a private CA, build with a trusted CA
-bundle supplied as a BuildKit secret instead:
+bundle supplied as a BuildKit secret:
 `docker build --secret id=build_ca,src=/path/to/ca-bundle.pem -t huawei-h352-381-monitor .`.
 The certificate is used only during dependency downloads, not copied into the
-image. Configure your network's trusted CA for runtime probes separately.
+image. To trust it for runtime probes too, pass the CA bundle through the
+read-only Compose override. Set `RUNTIME_CA_FILE` to its absolute path in `.env`,
+then run:
+
+```sh
+docker compose -f compose.yaml -f compose.runtime-ca.yaml up -d --build
+```
+
+Keep that setting in `.env` for later Compose commands that include this
+override. Do not disable TLS verification.
 
 Open `http://127.0.0.1:8000/` on the NAS, or the configured LAN address and
 port from a trusted device. At first login, enter the API token in the
@@ -52,6 +61,9 @@ The API exposes samples, probes, incidents, summary and CSV export. Use
 `/docs` or the [AI diagnostics guide](docs/ai-diagnostics.md) for authenticated
 queries, pagination and safe interpretation. Probe history is at
 `/api/v1/probes`.
+Device information and the reboot action are available only to authenticated
+clients. A reboot is requested explicitly; the service never restarts the
+modem automatically.
 
 The required ECharts 5 dependency has a moderate XSS advisory
 [GHSA-fgmj-fm8m-jvvx](https://github.com/advisories/GHSA-fgmj-fm8m-jvvx);
@@ -83,6 +95,23 @@ recovers when either probe succeeds. Probe outcomes and modem samples are
 stored independently, and retention pruning runs once per day while preserving
 open incidents.
 
+Static device details are stored separately from frequent telemetry, with at
+most one historical snapshot per 24 hours. Previously collected samples are
+not rewritten. Changed details remain highlighted until acknowledged; device
+identifiers and database backups must be kept private. The modem's uptime is
+read as a dynamic value. After two failed cycles of both probes the dashboard
+offers a reboot, while incident recording continues to use three failed cycles.
+
+Traffic volumes use changes in the modem's total download and upload byte
+counters. Days and months use `Europe/Warsaw`, including daylight-saving
+transitions. The collector saves each completed day's totals separately; the
+current day is reconstructed from retained samples after a service restart.
+Missing measurements, a counter reset or a modem reboot can make totals
+partial. Traffic between measurements crossing midnight is attributed to the
+day of the later measurement and is therefore approximate. Monthly totals
+combine saved days and the current day and are marked partial if days are
+missing. Daily summaries follow the configured retention period.
+
 The authenticated read-only endpoint `/api/v1/probes` returns probe history as
 `items` with `timestamp`, `name`, stable configured-slot `probe_name`,
 `success`, and sanitized `error`, plus
@@ -102,6 +131,17 @@ FastAPI serves `frontend/dist` at `/` and keeps `/api/v1/*`, `/docs`, and
 the build at `frontend/dist` relative to its working directory. If the build
 directory is absent, the API still starts but the dashboard is unavailable.
 The dashboard requests the API token at runtime and keeps it only in memory.
+The red reboot control and the outage prompt both require a user action.
+The authenticated `POST /api/v1/reboot` sends a reboot request to the modem;
+an accepted request does not guarantee that the device has restarted.
+`GET /api/v1/device-information` returns the latest known basic details and
+unacknowledged changes; `POST /api/v1/device-information/acknowledge`
+acknowledges them with a JSON body containing the last observed `revision`.
+If information changed since it was read, the action returns HTTP 409 instead
+of clearing changes that have not been reviewed.
+The authenticated `GET /api/v1/traffic` returns current-day and current-month
+totals together with cumulative chart points for the requested UTC time range;
+byte units are displayed using decimal kB, MB, GB and TB.
 
 ## Verify modem compatibility
 

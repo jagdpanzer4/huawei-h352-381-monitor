@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -30,6 +31,30 @@ def test_compose_uses_private_binding_persistent_storage_and_local_env():
     assert "path: .env" in compose
     assert not any(key in compose for key in ("API_TOKEN=", "MODEM_PASSWORD="))
     assert ".env" in text(".gitignore").splitlines()
+
+
+def test_runtime_ca_override_mounts_trusted_bundle_for_probes(tmp_path):
+    ca_bundle = tmp_path / "trusted-ca.pem"
+    ca_bundle.write_text("test certificate")
+    result = subprocess.run(
+        [
+            "docker", "compose", "-f", "compose.yaml", "-f",
+            "compose.runtime-ca.yaml", "config", "--format", "json",
+        ],
+        cwd=ROOT,
+        env={**os.environ, "RUNTIME_CA_FILE": str(ca_bundle)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    service = json.loads(result.stdout)["services"]["monitor"]
+    assert service["environment"]["SSL_CERT_FILE"] == "/run/certs/runtime-ca.pem"
+    mount = next(
+        volume for volume in service["volumes"]
+        if volume["target"] == "/run/certs/runtime-ca.pem"
+    )
+    assert mount["source"] == str(ca_bundle)
+    assert mount["read_only"] is True
 
 
 def test_example_env_contains_only_empty_credentials_and_two_https_probes():

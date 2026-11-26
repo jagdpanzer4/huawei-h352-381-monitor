@@ -1,0 +1,11 @@
+services:
+  monitor:
+    environment:
+      SSL_CERT_FILE: /run/certs/runtime-ca.pem
+    volumes:
+      - type: bind
+        source: ${RUNTIME_CA_FILE:?Set RUNTIME_CA_FILE to a trusted runtime CA bundle}
+        target: /run/certs/runtime-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false

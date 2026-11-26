@@ -6,8 +6,168 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from huawei_monitor.models import IncidentRecord, ProbeCheck, SampleRecord
+from huawei_monitor.traffic import WARSAW, TrafficDay, day_bounds
 
 from conftest import API_TOKEN, MODEM_PASSWORD
+
+
+def test_traffic_endpoint_returns_live_daily_and_monthly_totals(api_client, auth_headers):
+    client, database, _ = api_client
+    now = datetime.now(UTC)
+    today = now.astimezone(WARSAW).date()
+    start, _ = day_bounds(today)
+    first = max(start, now - timedelta(seconds=50))
+    prefix = "monitoring.traffic_statistics."
+    for timestamp, download, upload in [(first, 100, 40), (now, 150, 55)]:
+        asyncio.run(database.save_sample(SampleRecord(
+            timestamp=timestamp, modem_reachable=True,
+            metrics={prefix + "TotalDownload": download, prefix + "TotalUpload": upload},
+        )))
+    if today.day > 1:
+        yesterday = (today - timedelta(days=1)).isoformat()
+        asyncio.run(database.save_daily_traffic(
+            yesterday, TrafficDay(download_bytes=200, upload_bytes=25)
+        ))
+    assert client.get("/api/v1/traffic").status_code == 401
+    response = client.get(
+        "/api/v1/traffic",
+        params=params(now - timedelta(minutes=5), datetime.now(UTC)),
+        headers=auth_headers,
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["timezone"] == "Europe/Warsaw"
+    assert result["today"]["download_bytes"] == 50
+    assert result["today"]["upload_bytes"] == 15
+    assert result["today"]["download_partial"] is True
+    assert result["month"]["download_bytes"] == (250 if today.day > 1 else 50)
+    assert result["points"][-1]["download_bytes"] == 50
+
+
+def test_traffic_chart_marks_saved_incomplete_day_as_partial(api_client, auth_headers):
+    client, database, _ = api_client
+    yesterday = datetime.now(WARSAW).date() - timedelta(days=1)
+    start, end = day_bounds(yesterday)
+    prefix = "monitoring.traffic_statistics."
+    for timestamp, amount in [(start - timedelta(seconds=30), 100), (start + timedelta(seconds=30), 110)]:
+        asyncio.run(database.save_sample(SampleRecord(
+            timestamp=timestamp, modem_reachable=True,
+            metrics={prefix + "TotalDownload": amount, prefix + "TotalUpload": amount},
+        )))
+    asyncio.run(database.save_daily_traffic(
+        yesterday.isoformat(), TrafficDay(
+            download_bytes=10, upload_bytes=10, download_partial=True, upload_partial=True,
+        )
+    ))
+    response = client.get(
+        "/api/v1/traffic", params=params(start, end - timedelta(seconds=1)),
+        headers=auth_headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["points"][-1]["download_partial"] is True
+    assert response.json()["points"][-1]["upload_partial"] is True
+
+
+def test_device_information_and_reboot_require_authorization_and_reject_cross_origin(
+    api_client, auth_headers
+):
+    client, database, monitor = api_client
+    asyncio.run(database.save_device_information(
+        datetime.now(UTC), {"DeviceName": "H352", "SoftwareVersion": "1"}
+    ))
+    assert client.get("/api/v1/device-information").status_code == 401
+    response = client.get("/api/v1/device-information", headers=auth_headers)
+    assert response.status_code == 200
+    assert response.json()["values"]["DeviceName"] == "H352"
+
+    calls = []
+
+    async def reboot():
+        calls.append(True)
+
+    monitor.reboot = reboot
+    assert client.post("/api/v1/reboot").status_code == 401
+    assert client.post(
+        "/api/v1/reboot", headers={**auth_headers, "Origin": "https://evil.example"}
+    ).status_code == 403
+    assert calls == []
+    assert client.post("/api/v1/reboot", headers=auth_headers).status_code == 202
+    assert calls == [True]
+
+
+def test_outage_warning_requires_two_fresh_failed_probe_cycles(api_client, auth_headers):
+    client, database, _ = api_client
+    now = datetime.now(UTC)
+    for offset in (15, 0):
+        for index in (1, 2):
+            asyncio.run(database.save_probe(ProbeCheck(
+                timestamp=now - timedelta(seconds=offset),
+                name=f"probe-{index}.example", probe_name=f"probe-{index}", success=False,
+            )))
+    assert client.get("/api/v1/status", headers=auth_headers).json()["outage_warning"] is True
+    for index in (1, 2):
+        asyncio.run(database.save_probe(ProbeCheck(
+            timestamp=now + timedelta(seconds=1),
+            name=f"probe-{index}.example", probe_name=f"probe-{index}", success=index == 1,
+        )))
+    assert client.get("/api/v1/status", headers=auth_headers).json()["outage_warning"] is False
+
+
+def test_stale_or_incomplete_probe_cycles_do_not_trigger_warning(api_client, auth_headers):
+    client, database, _ = api_client
+    now = datetime.now(UTC)
+    for offset in (120, 105):
+        for index in (1, 2):
+            asyncio.run(database.save_probe(ProbeCheck(
+                timestamp=now - timedelta(seconds=offset),
+                name=f"probe-{index}.example", probe_name=f"probe-{index}", success=False,
+            )))
+    assert client.get("/api/v1/status", headers=auth_headers).json()["outage_warning"] is False
+    asyncio.run(database.save_probe(ProbeCheck(
+        timestamp=now, name="probe-1.example", probe_name="probe-1", success=False,
+    )))
+    assert client.get("/api/v1/status", headers=auth_headers).json()["outage_warning"] is False
+
+
+def test_reboot_failure_is_explicit_and_sanitized(api_client, auth_headers):
+    client, _, monitor = api_client
+
+    async def reboot():
+        raise ValueError(f"private response {MODEM_PASSWORD}")
+
+    monitor.reboot = reboot
+    response = client.post("/api/v1/reboot", headers=auth_headers)
+    assert response.status_code == 502
+    assert MODEM_PASSWORD not in response.text
+
+
+def test_acknowledgement_clears_device_changes(api_client, auth_headers):
+    client, database, _ = api_client
+    now = datetime.now(UTC)
+    asyncio.run(database.save_device_information(now, {"SoftwareVersion": "1"}))
+    asyncio.run(database.save_device_information(now + timedelta(seconds=1), {"SoftwareVersion": "2"}))
+    revision = client.get("/api/v1/device-information", headers=auth_headers).json()["revision"]
+    assert client.post("/api/v1/device-information/acknowledge", json={"revision": revision}).status_code == 401
+    assert client.post(
+        "/api/v1/device-information/acknowledge", headers=auth_headers, json={"revision": revision}
+    ).status_code == 204
+    assert client.get("/api/v1/device-information", headers=auth_headers).json()["changed"] == []
+
+
+def test_acknowledgement_does_not_clear_new_changes_not_seen_by_user(api_client, auth_headers):
+    client, database, _ = api_client
+    now = datetime.now(UTC)
+    asyncio.run(database.save_device_information(now, {"SoftwareVersion": "1"}))
+    asyncio.run(database.save_device_information(now, {"SoftwareVersion": "2"}))
+    revision = client.get("/api/v1/device-information", headers=auth_headers).json()["revision"]
+    asyncio.run(database.save_device_information(now, {"SoftwareVersion": "3"}))
+    response = client.post(
+        "/api/v1/device-information/acknowledge", headers=auth_headers, json={"revision": revision}
+    )
+    assert response.status_code == 409
+    info = client.get("/api/v1/device-information", headers=auth_headers).json()
+    assert info["values"]["SoftwareVersion"] == "3"
+    assert info["changed"] == ["SoftwareVersion"]
 
 
 def bounds():

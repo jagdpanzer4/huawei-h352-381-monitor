@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from huawei_monitor.db import Database
 from huawei_monitor.models import IncidentRecord, ModemSnapshot, ProbeCheck, SampleRecord
+from huawei_monitor.traffic import TrafficDay
 
 
 @pytest.fixture
@@ -13,6 +14,45 @@ async def database(tmp_path):
     db = Database(tmp_path / "monitor.db", retention_days=90)
     await db.initialize()
     yield db
+
+
+@pytest.mark.asyncio
+async def test_daily_traffic_is_persisted_once_and_retains_partial_flags(database: Database) -> None:
+    first = TrafficDay(download_bytes=100, upload_bytes=20, download_partial=True)
+    await database.save_daily_traffic("2026-11-25", first)
+    await database.save_daily_traffic("2026-11-25", TrafficDay(download_bytes=999, upload_bytes=999))
+    records = await database.get_daily_traffic("2026-11-01", "2026-11-30")
+    assert records == [{
+        "day": "2026-11-25", "download_bytes": 100, "upload_bytes": 20,
+        "download_partial": True, "upload_partial": False,
+    }]
+
+
+@pytest.mark.asyncio
+async def test_device_information_tracks_changes_until_acknowledged_and_limits_snapshots(
+    database: Database,
+) -> None:
+    now = datetime.now(UTC)
+    await database.save_device_information(now, {"DeviceName": "H352", "SoftwareVersion": "1"})
+    assert (await database.get_device_information())["changed"] == []
+
+    await database.save_device_information(
+        now + timedelta(hours=1), {"DeviceName": None, "SoftwareVersion": "2"}
+    )
+    info = await database.get_device_information()
+    assert info["values"] == {"DeviceName": "H352", "SoftwareVersion": "2"}
+    assert info["changed"] == ["SoftwareVersion"]
+
+    await database.save_device_information(
+        now + timedelta(days=1, seconds=1), {"SoftwareVersion": "2"}
+    )
+    with sqlite3.connect(database.path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM device_information_snapshots").fetchone()[0] == 2
+    assert (await database.get_device_information())["changed"] == ["SoftwareVersion"]
+    await database.acknowledge_device_information(
+        (await database.get_device_information())["revision"]
+    )
+    assert (await database.get_device_information())["changed"] == []
 
 
 def test_modem_snapshot_requires_timezone_aware_timestamp() -> None:

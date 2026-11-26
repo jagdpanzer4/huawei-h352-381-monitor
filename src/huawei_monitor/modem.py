@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 
 from huawei_lte_api.Client import Client
 from huawei_lte_api.Connection import Connection
+from huawei_lte_api.enums.device import ControlModeEnum
 from huawei_lte_api.exceptions import (
     ResponseErrorException,
     ResponseErrorNotSupportedException,
@@ -40,6 +41,12 @@ class ModemReader:
         self._url = url
         self._username = username
         self._password = password
+
+    def reboot(self) -> None:
+        with Connection(
+            self._url, username=self._username, password=self._password, timeout=5
+        ) as connection:
+            Client(connection).device.set_control(ControlModeEnum.REBOOT)
 
     def read(self) -> ModemSnapshot:
         metrics: dict[str, str | int | float | bool | None] = {}

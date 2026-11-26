@@ -2,6 +2,7 @@ import asyncio
 import csv
 import io
 import json
+import logging
 import re
 import secrets
 from contextlib import asynccontextmanager, suppress
@@ -20,6 +21,8 @@ from huawei_monitor.config import Settings
 from huawei_monitor.db import Database
 from huawei_monitor.models import IncidentRecord, ProbeCheck, SampleRecord
 from huawei_monitor.monitor import Monitor
+from huawei_monitor.traffic import WARSAW, TrafficDay
+from huawei_monitor.traffic_service import load_traffic
 
 
 MetricValue = str | int | float | bool | None
@@ -29,6 +32,7 @@ _METRIC_FIELD = re.compile(
     r"net\.net_mode|net\.current_plmn)(?:\.[A-Za-z0-9_]+)+\Z"
 )
 _BEARER_AUTH = HTTPBearer(auto_error=False)
+_LOGGER = logging.getLogger(__name__)
 
 
 class APIModel(BaseModel):
@@ -42,6 +46,37 @@ class StatusResponse(APIModel):
     metrics: dict[str, MetricValue]
     retention_days: int
     probe_interval_seconds: int
+    outage_warning: bool
+
+
+class DeviceInformationResponse(APIModel):
+    values: dict[str, MetricValue]
+    changed: list[str]
+    read_at: str | None
+    revision: int
+
+
+class DeviceInformationAcknowledgement(APIModel):
+    revision: int
+
+
+class TrafficAmount(APIModel):
+    download_bytes: int | None
+    upload_bytes: int | None
+    download_partial: bool
+    upload_partial: bool
+
+
+class TrafficPointResponse(TrafficAmount):
+    timestamp: datetime
+    day: str
+
+
+class TrafficResponse(APIModel):
+    timezone: Literal["Europe/Warsaw"]
+    today: TrafficAmount
+    month: TrafficAmount
+    points: list[TrafficPointResponse]
 
 
 class SampleResponse(APIModel):
@@ -336,7 +371,131 @@ def create_app(
             metrics=_safe_metrics(sample.metrics, request.app.state.settings) if sample else {},
             retention_days=_effective_retention_days(request),
             probe_interval_seconds=request.app.state.settings.probe_interval_seconds,
+            outage_warning=await request.app.state.database.has_recent_probe_outage(
+                request.app.state.settings.probe_interval_seconds
+            ),
         )
+
+    @router.get("/api/v1/device-information", response_model=DeviceInformationResponse)
+    async def device_information(
+        request: Request, _: None = Depends(_authenticated_request)
+    ) -> DeviceInformationResponse:
+        info = await request.app.state.database.get_device_information()
+        prefix = "device.information."
+        safe = _safe_metrics(
+            {prefix + name: value for name, value in info["values"].items()},
+            request.app.state.settings,
+        )
+        values = {key.removeprefix(prefix): value for key, value in safe.items()}
+        return DeviceInformationResponse(
+            values=values,
+            changed=[key for key in info["changed"] if key in values],
+            read_at=info["read_at"],
+            revision=info["revision"],
+        )
+
+    @router.get("/api/v1/traffic", response_model=TrafficResponse)
+    async def traffic(
+        request: Request,
+        start: datetime,
+        end: datetime,
+        _: None = Depends(_authenticated_request),
+    ) -> TrafficResponse:
+        start, end = _validate_bounds(start, end, _effective_retention_days(request))
+        database = request.app.state.database
+        interval = request.app.state.settings.sample_interval_seconds
+        days = await load_traffic(database, start.astimezone(WARSAW).date(), end, interval)
+        recorded_days = {
+            record["day"]: record for record in await database.get_daily_traffic(
+                start.astimezone(WARSAW).date().isoformat(),
+                end.astimezone(WARSAW).date().isoformat(),
+            )
+        }
+        points = [
+            TrafficPointResponse(
+                timestamp=point.timestamp, day=day,
+                download_bytes=point.download_bytes, upload_bytes=point.upload_bytes,
+                download_partial=point.download_partial or (
+                    day in recorded_days and recorded_days[day]["download_partial"]
+                ),
+                upload_partial=point.upload_partial or (
+                    day in recorded_days and recorded_days[day]["upload_partial"]
+                ),
+            )
+            for day, traffic_day in days.items()
+            for point in traffic_day.points
+            if start <= point.timestamp <= end
+        ]
+        now = datetime.now(UTC)
+        today_date = now.astimezone(WARSAW).date()
+        current_days = await load_traffic(database, today_date, now, interval)
+        current = current_days.get(today_date.isoformat(), TrafficDay(
+            download_partial=True, upload_partial=True,
+        ))
+        tolerance = timedelta(seconds=2 * interval)
+        for direction in ("download", "upload"):
+            last = next(
+                (point.timestamp for point in reversed(current.points)
+                 if getattr(point, f"{direction}_bytes") is not None),
+                None,
+            )
+            if last is None or now - last > tolerance:
+                setattr(current, f"{direction}_partial", True)
+        today = TrafficAmount(
+            download_bytes=current.download_bytes, upload_bytes=current.upload_bytes,
+            download_partial=current.download_partial, upload_partial=current.upload_partial,
+        )
+        month_start = today_date.replace(day=1)
+        yesterday = today_date - timedelta(days=1)
+        records = (
+            await database.get_daily_traffic(month_start.isoformat(), yesterday.isoformat())
+            if yesterday >= month_start else []
+        )
+        missing_days = len(records) != (today_date - month_start).days
+        totals: dict[str, int | bool | None] = {}
+        for direction in ("download", "upload"):
+            values = [record[f"{direction}_bytes"] for record in records]
+            values.append(getattr(today, f"{direction}_bytes"))
+            known = [value for value in values if value is not None]
+            totals[f"{direction}_bytes"] = sum(known) if known else None
+            totals[f"{direction}_partial"] = (
+                missing_days or any(value is None for value in values)
+                or any(record[f"{direction}_partial"] for record in records)
+                or getattr(today, f"{direction}_partial")
+            )
+        return TrafficResponse(
+            timezone="Europe/Warsaw", today=today, month=TrafficAmount(**totals), points=points,
+        )
+
+    def require_same_origin(request: Request) -> None:
+        origin = request.headers.get("origin")
+        if (
+            request.headers.get("sec-fetch-site") == "cross-site"
+            or (origin is not None and origin.rstrip("/") != str(request.base_url).rstrip("/"))
+        ):
+            raise HTTPException(status_code=403, detail="Cross-origin action denied")
+
+    @router.post("/api/v1/device-information/acknowledge", status_code=204)
+    async def acknowledge_device_information(
+        request: Request, acknowledgement: DeviceInformationAcknowledgement,
+        _: None = Depends(_authenticated_request)
+    ) -> Response:
+        require_same_origin(request)
+        if not await request.app.state.database.acknowledge_device_information(acknowledgement.revision):
+            raise HTTPException(status_code=409, detail="Device information changed; refresh before acknowledging")
+        return Response(status_code=204)
+
+    @router.post("/api/v1/reboot", status_code=202)
+    async def reboot(
+        request: Request, _: None = Depends(_authenticated_request)
+    ) -> Response:
+        require_same_origin(request)
+        try:
+            await request.app.state.monitor.reboot()
+        except Exception:
+            _LOGGER.error("Modem reboot request failed")
+            raise HTTPException(status_code=502, detail="Modem reboot request failed") from None
+        return Response(status_code=202)
 
     @router.get("/api/v1/incidents", response_model=IncidentsPage)
     async def incidents(

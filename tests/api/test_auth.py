@@ -90,6 +90,7 @@ def test_valid_bearer_token_returns_typed_status_without_settings(api_client, au
         "last_sample_at": now.isoformat().replace("+00:00", "Z"),
         "retention_days": 90,
         "probe_interval_seconds": 15,
+        "outage_warning": False,
         "metrics": {"device.signal.rsrp": -83},
     }
     assert API_TOKEN not in response.text
@@ -119,6 +120,7 @@ def test_status_does_not_expose_data_older_than_retention(api_client, auth_heade
         "last_sample_at": None,
         "retention_days": 90,
         "probe_interval_seconds": 15,
+        "outage_warning": False,
         "metrics": {},
     }
 
@@ -177,7 +179,7 @@ def test_data_responses_never_echo_configured_credentials(api_client, auth_heade
     assert all(MODEM_PASSWORD not in response.text for response in responses)
 
 
-def test_docs_are_generated_and_expose_no_write_routes(api_client):
+def test_docs_are_generated_and_expose_only_explicit_write_routes(api_client):
     client, _, _ = api_client
 
     assert client.get("/openapi.json").status_code == 200
@@ -191,11 +193,15 @@ def test_docs_are_generated_and_expose_no_write_routes(api_client):
         "/api/v1/probes",
         "/api/v1/summary",
         "/api/v1/export.csv",
+        "/api/v1/device-information",
+        "/api/v1/device-information/acknowledge",
+        "/api/v1/reboot",
+        "/api/v1/traffic",
     }
-    assert all(
-        set(path_item) == {"get"}
-        for path_item in paths.values()
-    )
+    for path, path_item in paths.items():
+        assert set(path_item) == ({"post"} if path in {
+            "/api/v1/reboot", "/api/v1/device-information/acknowledge"
+        } else {"get"})
 
     security_schemes = client.get("/openapi.json").json()["components"]["securitySchemes"]
     assert security_schemes["HTTPBearer"]["type"] == "http"
@@ -207,8 +213,12 @@ def test_docs_are_generated_and_expose_no_write_routes(api_client):
         "/api/v1/probes",
         "/api/v1/summary",
         "/api/v1/export.csv",
+        "/api/v1/device-information",
+        "/api/v1/traffic",
     ):
         assert {"HTTPBearer": []} in paths[path]["get"]["security"]
+    for path in ("/api/v1/reboot", "/api/v1/device-information/acknowledge"):
+        assert {"HTTPBearer": []} in paths[path]["post"]["security"]
     assert "security" not in paths["/healthz"]["get"]
 
 

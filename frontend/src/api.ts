@@ -7,6 +7,33 @@ export interface StatusResponse {
   metrics: Record<string, MetricValue>;
   retention_days: number;
   probe_interval_seconds: number;
+  outage_warning: boolean;
+}
+
+export interface DeviceInformation {
+  values: Record<string, MetricValue>;
+  changed: string[];
+  read_at: string | null;
+  revision: number;
+}
+
+export interface TrafficAmount {
+  download_bytes: number | null;
+  upload_bytes: number | null;
+  download_partial: boolean;
+  upload_partial: boolean;
+}
+
+export interface TrafficPoint extends TrafficAmount {
+  timestamp: string;
+  day: string;
+}
+
+export interface TrafficResponse {
+  timezone: string;
+  today: TrafficAmount;
+  month: TrafficAmount;
+  points: TrafficPoint[];
 }
 
 export interface Sample {
@@ -51,6 +78,24 @@ export class ApiClient {
 
   async getStatus(): Promise<StatusResponse> {
     return this.request<StatusResponse>('/api/v1/status');
+  }
+
+  async getDeviceInformation(): Promise<DeviceInformation> {
+    return this.request<DeviceInformation>('/api/v1/device-information');
+  }
+
+  async getTraffic(start: Date, end: Date): Promise<TrafficResponse> {
+    return this.request<TrafficResponse>(`/api/v1/traffic?${this.rangeQuery(start, end)}`);
+  }
+
+  async acknowledgeDeviceInformation(revision: number): Promise<void> {
+    await this.requestResponse(
+      '/api/v1/device-information/acknowledge', 'POST', JSON.stringify({ revision }),
+    );
+  }
+
+  async reboot(): Promise<void> {
+    await this.requestResponse('/api/v1/reboot', 'POST');
   }
 
   async getSamples(start: Date, end: Date): Promise<Sample[]> {
@@ -108,14 +153,19 @@ export class ApiClient {
     return (await response.json()) as T;
   }
 
-  private async requestResponse(path: string): Promise<Response> {
+  private async requestResponse(
+    path: string, method: 'GET' | 'POST' = 'GET', body?: string,
+  ): Promise<Response> {
     let response: Response;
     try {
       response = await fetch(path, {
+        method,
         headers: {
           Accept: path.includes('export.csv') ? 'text/csv' : 'application/json',
           Authorization: `Bearer ${this.token}`,
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
+        body,
         credentials: 'same-origin',
       });
     } catch {

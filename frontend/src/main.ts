@@ -1,6 +1,9 @@
-import { ApiClient, ApiError, type Incident, type StatusResponse } from './api';
+import { ApiClient, ApiError, type DeviceInformation, type Incident, type StatusResponse, type TrafficResponse } from './api';
 import {
+  buildDailyTrafficMetrics,
   buildTelemetrySnapshot,
+  formatDeviceUptime,
+  formatTrafficAmount,
   renderDashboardCharts,
   transformDashboardData,
   type DashboardChartController,
@@ -25,6 +28,7 @@ app.innerHTML = `
         <span class="local-indicator"><span aria-hidden="true"></span> PRIVATE LAN</span>
         <button id="refresh-button" class="button button-quiet" type="button" hidden>Refresh</button>
         <button id="signout-button" class="button button-quiet" type="button" hidden>Disconnect</button>
+        <button id="reboot-button" class="button button-reboot" type="button" hidden>Reboot device</button>
       </div>
     </header>
 
@@ -62,16 +66,31 @@ app.innerHTML = `
           <div class="card-heading"><span class="status-icon modem-icon" aria-hidden="true">⌂</span><span>MODEM LINK</span></div>
           <p class="status-value" id="modem-status">Unavailable</p>
           <p class="card-caption">Local connection to modem</p>
+          <p class="card-caption">Device uptime: <strong id="device-uptime">Unavailable</strong></p>
         </article>
         <article class="status-card">
           <div class="card-heading"><span class="status-icon internet-icon" aria-hidden="true">◎</span><span>INTERNET</span></div>
           <p class="status-value" id="internet-status">Unavailable</p>
           <p class="card-caption">External connectivity probes</p>
+          <dl class="traffic-summary" aria-label="Internet traffic volume">
+            <div><dt>Today</dt><dd id="traffic-today">Unavailable</dd></div>
+            <div><dt>This month</dt><dd id="traffic-month">Unavailable</dd></div>
+          </dl>
+          <p class="card-caption">Europe/Warsaw · partial = incomplete data</p>
         </article>
         <article class="status-card signal-card">
           <div class="card-heading"><span class="status-icon signal-icon" aria-hidden="true">⌁</span><span>RADIO SNAPSHOT</span></div>
           <div id="signal-snapshot" class="signal-snapshot"><span class="card-caption">Radio metrics unavailable</span></div>
         </article>
+      </section>
+
+      <section class="panel device-panel" aria-labelledby="device-title">
+        <div class="panel-heading">
+          <div><p class="eyebrow">MODEM</p><h2 id="device-title">Device information</h2></div>
+          <button id="acknowledge-device" class="button button-quiet" type="button" hidden>Acknowledge changes</button>
+        </div>
+        <p id="device-read-at" class="card-caption">Device information unavailable</p>
+        <dl id="device-information" class="device-information"></dl>
       </section>
 
       <section class="panel telemetry-panel" aria-labelledby="telemetry-title">
@@ -98,6 +117,16 @@ app.innerHTML = `
         <div class="telemetry-workbench">
           <fieldset id="metric-controls" class="metric-controls">
             <legend>Telemetry metrics</legend>
+            <details class="radio-help">
+              <summary aria-label="Help explaining radio parameters">ⓘ Radio parameter help</summary>
+              <div class="radio-help-bubble">
+                <p><strong>RSRP:</strong> signal power from the serving cell; less negative is generally stronger.</p>
+                <p><strong>RSRQ:</strong> signal quality, affected by interference and load; less negative is generally better.</p>
+                <p><strong>RSSI:</strong> total received power, including interference; a stronger value alone does not guarantee quality.</p>
+                <p><strong>SINR:</strong> signal compared with interference and noise; higher is generally better.</p>
+                <p><strong>CQI:</strong> reported channel quality; higher generally permits faster transmission.</p>
+              </div>
+            </details>
             <div id="radio-metric-controls" class="metric-group"></div>
             <div id="transfer-metric-controls" class="metric-group"></div>
           </fieldset>
@@ -127,6 +156,15 @@ app.innerHTML = `
       </section>
 
       <footer class="page-footer"><span>LINKWATCH</span><span>Data remains on your local network</span></footer>
+      <dialog id="reboot-dialog" aria-labelledby="reboot-dialog-title" aria-describedby="reboot-dialog-description">
+        <h2 id="reboot-dialog-title">Reboot device?</h2>
+        <p id="reboot-dialog-description">The modem and internet connection will be temporarily unavailable.</p>
+        <p id="reboot-error" class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="reboot-cancel" class="button button-quiet" type="button">Cancel</button>
+          <button id="reboot-confirm" class="button button-reboot" type="button">Reboot</button>
+        </div>
+      </dialog>
     </section>
   </main>
 `;
@@ -148,6 +186,12 @@ const serviceStatus = getElement<HTMLElement>('#service-status');
 const dataError = getElement<HTMLElement>('#data-error');
 const incidentList = getElement<HTMLUListElement>('#incident-list');
 const rangeCaption = getElement<HTMLElement>('#range-caption');
+const rebootButton = getElement<HTMLButtonElement>('#reboot-button');
+const rebootDialog = getElement<HTMLDialogElement>('#reboot-dialog');
+const rebootConfirm = getElement<HTMLButtonElement>('#reboot-confirm');
+const rebootCancel = getElement<HTMLButtonElement>('#reboot-cancel');
+const rebootError = getElement<HTMLElement>('#reboot-error');
+const acknowledgeDevice = getElement<HTMLButtonElement>('#acknowledge-device');
 
 let client: ApiClient | null = null;
 let rangeHours = 24;
@@ -159,6 +203,10 @@ const knownMetricKeys = new Set<string>();
 let metricControlSignature: string | null = null;
 let refreshTimer: number | undefined;
 let requestSequence = 0;
+let warnedOutage = false;
+let hoveredMetric: string | null = null;
+let focusedMetric: string | null = null;
+let deviceInformationRevision: number | null = null;
 
 const rangeLabels = new Map([
   [1, '1 hour'],
@@ -200,6 +248,9 @@ function updateServiceStatus(label: string, state: 'online' | 'offline' | 'loadi
 function renderStatus(status: StatusResponse, metrics: SnapshotMetric[]): void {
   setReachability(getElement('#modem-status'), status.modem_reachable);
   setReachability(getElement('#internet-status'), status.internet_available);
+  getElement('#device-uptime').textContent = status.modem_reachable
+    ? formatDeviceUptime(status.metrics['device.information.uptime'])
+    : 'Unavailable';
   getElement('#last-sample').textContent = status.last_sample_at
     ? `Latest sample · ${localDateTime(status.last_sample_at)}`
     : 'No telemetry sample has been recorded yet';
@@ -246,6 +297,59 @@ function renderStatus(status: StatusResponse, metrics: SnapshotMetric[]): void {
     level.textContent = levelLabels[metric.level];
     item.append(label, number, trend, level);
     snapshot.append(item);
+  }
+}
+
+function renderDeviceInformation(info: DeviceInformation): void {
+  deviceInformationRevision = info.revision;
+  const labels: Record<string, string> = {
+    DeviceName: 'Model', Imei: 'IMEI', SerialNumber: 'Serial number',
+    HardwareVersion: 'Hardware version', SoftwareVersion: 'Software version',
+    WebUIVersion: 'Web UI version', Iccid: 'ICCID', ProductFamily: 'Product family',
+  };
+  const container = getElement<HTMLDListElement>('#device-information');
+  container.replaceChildren();
+  for (const [key, label] of Object.entries(labels)) {
+    const value = info.values[key];
+    if (value === undefined || value === null || value === '') continue;
+    const row = document.createElement('div');
+    const term = document.createElement('dt');
+    const detail = document.createElement('dd');
+    term.textContent = label;
+    detail.textContent = String(value);
+    detail.classList.toggle('device-changed', info.changed.includes(key));
+    row.append(term, detail);
+    container.append(row);
+  }
+  getElement('#device-read-at').textContent = info.read_at
+    ? `Last read · ${localDateTime(info.read_at)}`
+    : 'Device information unavailable';
+  acknowledgeDevice.hidden = info.changed.length === 0;
+}
+
+function renderTraffic(traffic: TrafficResponse): void {
+  for (const [id, amount] of [['#traffic-today', traffic.today], ['#traffic-month', traffic.month]] as const) {
+    getElement(id).textContent =
+      `↓ ${formatTrafficAmount(amount.download_bytes, amount.download_partial)} · ` +
+      `↑ ${formatTrafficAmount(amount.upload_bytes, amount.upload_partial)}`;
+  }
+}
+
+function openRebootDialog(outage: boolean): void {
+  if (rebootDialog.open) return;
+  getElement('#reboot-dialog-title').textContent = outage ? 'Internet unavailable' : 'Reboot device?';
+  getElement('#reboot-dialog-description').textContent = outage
+    ? 'Both connectivity checks failed twice. Reboot the modem? The connection will be temporarily unavailable.'
+    : 'The modem and internet connection will be temporarily unavailable. Reboot the device?';
+  rebootError.hidden = true;
+  rebootDialog.showModal();
+}
+
+function updateOutageWarning(status: StatusResponse): void {
+  if (status.internet_available === true) warnedOutage = false;
+  if (status.outage_warning && !warnedOutage && !rebootDialog.open) {
+    warnedOutage = true;
+    openRebootDialog(true);
   }
 }
 
@@ -340,7 +444,9 @@ function updateChartSelection(): void {
 }
 
 function renderMetricControls(metrics: TelemetryMetric[]): void {
-  const signature = metrics.map((metric) => `${metric.group}:${metric.key}`).join('\0');
+  const signature = metrics.map((metric) =>
+    `${metric.group}:${metric.key}:${Boolean(metric.partialTimestamps?.length)}`,
+  ).join('\0');
   if (signature === metricControlSignature) {
     updateMetricGroupCheckboxes();
     return;
@@ -401,7 +507,25 @@ function renderMetricControls(metrics: TelemetryMetric[]): void {
         updateMetricGroupCheckboxes();
         updateChartSelection();
       });
-      label.append(checkbox, document.createTextNode(metric.label));
+      label.addEventListener('mouseenter', () => {
+        hoveredMetric = metric.key;
+        chartController?.highlight(hoveredMetric);
+      });
+      label.addEventListener('mouseleave', () => {
+        hoveredMetric = null;
+        chartController?.highlight(focusedMetric);
+      });
+      checkbox.addEventListener('focus', () => {
+        focusedMetric = metric.key;
+        chartController?.highlight(hoveredMetric ?? focusedMetric);
+      });
+      checkbox.addEventListener('blur', () => {
+        focusedMetric = null;
+        chartController?.highlight(hoveredMetric);
+      });
+      label.append(checkbox, document.createTextNode(
+        `${metric.label}${metric.partialTimestamps?.length ? ' (partial)' : ''}`,
+      ));
       container.append(label);
     }
 
@@ -442,6 +566,10 @@ function showAuthPanel(message?: string): void {
   authPanel.hidden = false;
   refreshButton.hidden = true;
   signoutButton.hidden = true;
+  rebootButton.hidden = true;
+  if (rebootDialog.open) rebootDialog.close();
+  warnedOutage = false;
+  deviceInformationRevision = null;
   tokenInput.value = '';
   if (message) showAuthError(message);
   else {
@@ -481,10 +609,12 @@ async function loadDashboard(): Promise<void> {
     retentionDays = status.retention_days;
     updateRangeControls();
     const [start, end] = currentRange();
-    const [samples, incidents, probes] = await Promise.all([
+    const [samples, incidents, probes, deviceInformation, traffic] = await Promise.all([
       activeClient.getSamples(start, end),
       activeClient.getIncidents(start, end),
       activeClient.getProbes(start, end),
+      activeClient.getDeviceInformation(),
+      activeClient.getTraffic(start, end),
     ]);
     if (sequence !== requestSequence || activeClient !== client) return;
     const chartData = transformDashboardData(
@@ -493,6 +623,7 @@ async function loadDashboard(): Promise<void> {
       probes,
       status.probe_interval_seconds,
     );
+    chartData.telemetryMetrics.push(...buildDailyTrafficMetrics(traffic.points));
     for (const metric of chartData.telemetryMetrics) {
       if (!knownMetricKeys.has(metric.key)) {
         selectedMetricKeys.add(metric.key);
@@ -507,6 +638,9 @@ async function loadDashboard(): Promise<void> {
       ),
     );
     renderIncidents(incidents);
+    renderTraffic(traffic);
+    renderDeviceInformation(deviceInformation);
+    updateOutageWarning(status);
     renderMetricControls(chartData.telemetryMetrics);
     updateServiceStatus('Live', 'online');
     if (chartController) {
@@ -545,6 +679,7 @@ tokenForm.addEventListener('submit', (event) => {
   dashboard.hidden = false;
   refreshButton.hidden = false;
   signoutButton.hidden = false;
+  rebootButton.hidden = false;
   updateRangeControls();
   void loadDashboard();
   clearRefreshTimer();
@@ -555,6 +690,65 @@ tokenForm.addEventListener('submit', (event) => {
 
 refreshButton.addEventListener('click', () => void loadDashboard());
 signoutButton.addEventListener('click', () => showAuthPanel());
+rebootButton.addEventListener('click', () => openRebootDialog(false));
+rebootCancel.addEventListener('click', () => rebootDialog.close());
+rebootDialog.addEventListener('cancel', (event) => {
+  if (rebootConfirm.disabled) event.preventDefault();
+});
+rebootConfirm.addEventListener('click', async () => {
+  const activeClient = client;
+  if (!activeClient) return;
+  rebootConfirm.disabled = true;
+  rebootCancel.disabled = true;
+  rebootError.hidden = true;
+  try {
+    await activeClient.reboot();
+    if (activeClient !== client) return;
+    rebootDialog.close();
+    dataError.textContent = 'Reboot request accepted. The modem may take several minutes to reconnect.';
+    dataError.hidden = false;
+  } catch (error) {
+    if (activeClient !== client) return;
+    if (error instanceof ApiError && error.status === 401) {
+      handleApiError(error);
+    } else {
+      rebootError.textContent = error instanceof ApiError ? error.message : 'Reboot request failed.';
+      rebootError.hidden = false;
+    }
+  } finally {
+    rebootConfirm.disabled = false;
+    rebootCancel.disabled = false;
+  }
+});
+acknowledgeDevice.addEventListener('click', async () => {
+  const activeClient = client;
+  const revision = deviceInformationRevision;
+  if (!activeClient || revision === null) return;
+  acknowledgeDevice.disabled = true;
+  try {
+    await activeClient.acknowledgeDeviceInformation(revision);
+    const updated = await activeClient.getDeviceInformation();
+    if (activeClient === client) renderDeviceInformation(updated);
+  } catch (error) {
+    if (activeClient !== client) return;
+    if (error instanceof ApiError && error.status === 409) {
+      try {
+        const updated = await activeClient.getDeviceInformation();
+        if (activeClient === client) {
+          renderDeviceInformation(updated);
+          dataError.textContent = 'Device information changed. Review the updated values before acknowledging.';
+          dataError.hidden = false;
+        }
+      } catch (refreshError) {
+        if (activeClient === client) handleApiError(refreshError);
+      }
+    } else {
+      handleApiError(error);
+    }
+  } finally {
+    acknowledgeDevice.disabled = false;
+  }
+});
 
 for (const button of document.querySelectorAll<HTMLButtonElement>('.range-button')) {
   button.addEventListener('click', () => {

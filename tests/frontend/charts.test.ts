@@ -5,12 +5,49 @@ import {
   buildTelemetrySnapshot,
   buildTelemetryChartSeries,
   formatTelemetryValue,
+  telemetryLineStyle,
+  formatDeviceUptime,
+  buildDailyTrafficMetrics,
+  formatTrafficAmount,
   normalizeTelemetryMetric,
   transformDashboardData,
   type ChartSeries,
   type TelemetryMetric,
   type TelemetryPoint,
 } from '../../frontend/src/charts';
+
+describe('daily traffic volume', () => {
+  it('creates download and upload series, preserves partial state and breaks at midnight', () => {
+    const metrics = buildDailyTrafficMetrics([
+      { timestamp: '2026-11-25T22:59:30Z', day: '2026-11-25',
+        download_bytes: 800, upload_bytes: 100, download_partial: false, upload_partial: false },
+      { timestamp: '2026-11-25T23:00:30Z', day: '2026-11-26',
+        download_bytes: 20, upload_bytes: 5, download_partial: true, upload_partial: false },
+    ]);
+    expect(metrics.map((metric) => metric.label)).toEqual(['Daily download', 'Daily upload']);
+    expect(metrics[0].data.map(([, value]) => value)).toEqual([800, null, 20]);
+    expect(metrics[0].partialTimestamps).toContain('2026-11-25T23:00:30Z');
+    expect(formatTelemetryValue(2_500_000_000, 'B')).toBe('2.5 GB');
+    expect(formatTelemetryValue(750_000, 'B')).toBe('750 kB');
+    expect(formatTrafficAmount(1500000, true)).toBe('1.5 MB (partial)');
+    expect(formatTrafficAmount(null, true)).toBe('Unavailable');
+  });
+});
+
+describe('device uptime and telemetry emphasis', () => {
+  it('formats valid seconds without confusing uptime with connection time', () => {
+    expect(formatDeviceUptime('80617')).toBe('22 h 23 min');
+    expect(formatDeviceUptime(null)).toBe('Unavailable');
+    expect(formatDeviceUptime('-1')).toBe('Unavailable');
+    expect(formatDeviceUptime('not available')).toBe('Unavailable');
+  });
+
+  it('uses thin lines and highlights the hovered series', () => {
+    expect(telemetryLineStyle('a', 'a', '#123456')).toEqual({ width: 1, color: '#ff3b4f', opacity: 1 });
+    expect(telemetryLineStyle('b', 'a', '#abcdef')).toEqual({ width: 1, color: '#abcdef', opacity: 0.25 });
+    expect(telemetryLineStyle('b', null, '#abcdef')).toEqual({ width: 1, color: '#abcdef', opacity: 1 });
+  });
+});
 
 describe('transformDashboardData', () => {
   it('maps each source to a colored lane and turns failures and missing readings into gaps', () => {

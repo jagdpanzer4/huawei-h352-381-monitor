@@ -1,8 +1,8 @@
 import json
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, TypedDict
 
 import aiosqlite
 
@@ -12,6 +12,24 @@ from huawei_monitor.models import (
     SampleRecord,
     sanitize_probe_error,
 )
+from huawei_monitor.traffic import WARSAW, TrafficDay
+
+DeviceValue = str | int | float | bool
+
+
+class DeviceInformation(TypedDict):
+    values: dict[str, DeviceValue]
+    changed: list[str]
+    read_at: str | None
+    revision: int
+
+
+class DailyTraffic(TypedDict):
+    day: str
+    download_bytes: int | None
+    upload_bytes: int | None
+    download_partial: bool
+    upload_partial: bool
 
 
 def _timestamp(value: datetime) -> str:
@@ -75,12 +93,101 @@ class Database:
                 );
                 CREATE INDEX IF NOT EXISTS incidents_started_at_idx
                     ON incidents(started_at, id);
+
+                CREATE TABLE IF NOT EXISTS device_information_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    values_json TEXT NOT NULL,
+                    changed_json TEXT NOT NULL,
+                    read_at TEXT NOT NULL,
+                    revision INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE IF NOT EXISTS device_information_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    values_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS daily_traffic (
+                    day TEXT PRIMARY KEY,
+                    download_bytes INTEGER,
+                    upload_bytes INTEGER,
+                    download_partial INTEGER NOT NULL,
+                    upload_partial INTEGER NOT NULL
+                );
                 """
             )
             cursor = await connection.execute("PRAGMA table_info(probe_checks)")
             if "probe_name" not in {row["name"] for row in await cursor.fetchall()}:
                 await connection.execute("ALTER TABLE probe_checks ADD COLUMN probe_name TEXT")
+            cursor = await connection.execute("PRAGMA table_info(device_information_state)")
+            if "revision" not in {row["name"] for row in await cursor.fetchall()}:
+                await connection.execute(
+                    "ALTER TABLE device_information_state ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"
+                )
             await connection.commit()
+
+    async def save_device_information(
+        self, timestamp: datetime, values: dict[str, DeviceValue | None]
+    ) -> None:
+        valid = {
+            key: value for key, value in values.items()
+            if value is not None and (not isinstance(value, str) or value.strip())
+        }
+        if not valid:
+            return
+        stamp = _timestamp(timestamp)
+        async with self._connect() as connection:
+            await connection.execute("BEGIN IMMEDIATE")
+            cursor = await connection.execute(
+                "SELECT values_json, changed_json FROM device_information_state WHERE id = 1"
+            )
+            state = await cursor.fetchone()
+            previous: dict[str, DeviceValue] = json.loads(state["values_json"]) if state else {}
+            changed: set[str] = set(json.loads(state["changed_json"])) if state else set()
+            changed.update(key for key, value in valid.items() if key in previous and previous[key] != value)
+            previous.update(valid)
+            values_json = json.dumps(previous, allow_nan=False)
+            await connection.execute(
+                """INSERT INTO device_information_state (id, values_json, changed_json, read_at)
+                   VALUES (1, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET values_json=excluded.values_json,
+                       changed_json=excluded.changed_json, read_at=excluded.read_at,
+                       revision=device_information_state.revision + 1""",
+                (values_json, json.dumps(sorted(changed)), stamp),
+            )
+            cursor = await connection.execute(
+                "SELECT timestamp FROM device_information_snapshots ORDER BY timestamp DESC, id DESC LIMIT 1"
+            )
+            latest = await cursor.fetchone()
+            if latest is None or timestamp.astimezone(UTC) - _datetime(latest["timestamp"]) >= timedelta(days=1):
+                await connection.execute(
+                    "INSERT INTO device_information_snapshots (timestamp, values_json) VALUES (?, ?)",
+                    (stamp, values_json),
+                )
+            await connection.commit()
+
+    async def get_device_information(self) -> DeviceInformation:
+        async with self._connect() as connection:
+            cursor = await connection.execute(
+                "SELECT values_json, changed_json, read_at, revision FROM device_information_state WHERE id = 1"
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            return {"values": {}, "changed": [], "read_at": None, "revision": 0}
+        return {
+            "values": json.loads(row["values_json"]),
+            "changed": json.loads(row["changed_json"]),
+            "read_at": row["read_at"],
+            "revision": row["revision"],
+        }
+
+    async def acknowledge_device_information(self, revision: int) -> bool:
+        async with self._connect() as connection:
+            cursor = await connection.execute(
+                "UPDATE device_information_state SET changed_json = '[]' WHERE id = 1 AND revision = ?",
+                (revision,),
+            )
+            await connection.commit()
+            return cursor.rowcount == 1
 
     async def save_sample(self, sample: SampleRecord) -> None:
         read_errors = {
@@ -102,6 +209,36 @@ class Database:
                 ),
             )
             await connection.commit()
+
+    async def save_daily_traffic(self, day: str, traffic: TrafficDay) -> None:
+        date.fromisoformat(day)
+        async with self._connect() as connection:
+            await connection.execute(
+                """INSERT INTO daily_traffic
+                   (day, download_bytes, upload_bytes, download_partial, upload_partial)
+                   VALUES (?, ?, ?, ?, ?) ON CONFLICT(day) DO NOTHING""",
+                (day, traffic.download_bytes, traffic.upload_bytes,
+                 int(traffic.download_partial), int(traffic.upload_partial)),
+            )
+            await connection.commit()
+
+    async def get_daily_traffic(self, start: str, end: str) -> list[DailyTraffic]:
+        date.fromisoformat(start)
+        date.fromisoformat(end)
+        async with self._connect() as connection:
+            cursor = await connection.execute(
+                """SELECT day, download_bytes, upload_bytes, download_partial, upload_partial
+                   FROM daily_traffic WHERE day >= ? AND day <= ? ORDER BY day""",
+                (start, end),
+            )
+            rows = await cursor.fetchall()
+        return [
+            {"day": row["day"], "download_bytes": row["download_bytes"],
+             "upload_bytes": row["upload_bytes"],
+             "download_partial": bool(row["download_partial"]),
+             "upload_partial": bool(row["upload_partial"])}
+            for row in rows
+        ]
 
     async def save_probe(self, check: ProbeCheck) -> None:
         async with self._connect() as connection:
@@ -261,6 +398,35 @@ class Database:
             for row in rows
         ]
 
+    async def has_recent_probe_outage(self, interval_seconds: int) -> bool:
+        async with self._connect() as connection:
+            cursor = await connection.execute(
+                """SELECT timestamp, probe_name, success FROM probe_checks
+                   WHERE timestamp IN (
+                       SELECT DISTINCT timestamp FROM probe_checks
+                       ORDER BY timestamp DESC LIMIT 2
+                   ) ORDER BY timestamp DESC, id DESC"""
+            )
+            rows = await cursor.fetchall()
+        cycles: dict[str, list[aiosqlite.Row]] = {}
+        for row in rows:
+            cycles.setdefault(row["timestamp"], []).append(row)
+        if len(cycles) != 2:
+            return False
+        latest, previous = cycles
+        now = datetime.now(UTC)
+        latest_time, previous_time = _datetime(latest), _datetime(previous)
+        if not -timedelta(seconds=interval_seconds) <= now - latest_time <= timedelta(seconds=2 * interval_seconds):
+            return False
+        if latest_time - previous_time > timedelta(seconds=2 * interval_seconds):
+            return False
+        return all(
+            len(cycle) == 2
+            and {row["probe_name"] for row in cycle} == {"probe-1", "probe-2"}
+            and not any(row["success"] for row in cycle)
+            for cycle in cycles.values()
+        )
+
     async def query_probes(
         self, start: datetime, end: datetime, limit: int, offset: int
     ) -> list[ProbeCheck]:
@@ -363,6 +529,13 @@ class Database:
                 WHERE recovered_at IS NOT NULL AND recovered_at < ?
                 """,
                 (cutoff_value,),
+            )
+            await connection.execute(
+                "DELETE FROM device_information_snapshots WHERE timestamp < ?", (cutoff_value,)
+            )
+            await connection.execute(
+                "DELETE FROM daily_traffic WHERE day < ?",
+                (cutoff.astimezone(WARSAW).date().isoformat(),),
             )
             await connection.commit()
         return {

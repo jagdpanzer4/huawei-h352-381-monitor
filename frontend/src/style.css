@@ -41,7 +41,8 @@ button {
 
 button:focus-visible,
 input:focus-visible,
-a:focus-visible {
+a:focus-visible,
+summary:focus-visible {
   outline: 2px solid var(--teal);
   outline-offset: 3px;
 }
@@ -60,6 +61,7 @@ a:focus-visible {
   justify-content: space-between;
   min-height: 44px;
   margin-bottom: 48px;
+  gap: 12px;
 }
 
 .brand {
@@ -116,6 +118,8 @@ a:focus-visible {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
+  margin-left: auto;
   gap: 10px;
 }
 
@@ -268,6 +272,111 @@ h3 {
 .button-quiet:hover:not(:disabled) {
   border-color: #506581;
   background: var(--surface-raised);
+}
+
+.button-reboot {
+  border-color: #ef5965;
+  background: #9f2435;
+  color: #fff;
+  box-shadow: 0 0 18px rgb(235 55 74 / 40%);
+}
+
+.button-reboot:hover:not(:disabled) {
+  background: #bd3042;
+  box-shadow: 0 0 24px rgb(235 55 74 / 65%);
+}
+
+.device-information {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 14px;
+  margin: 18px 0 0;
+}
+
+.device-information div {
+  min-width: 0;
+}
+
+.device-information dt {
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.device-information dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.device-information dd.device-changed {
+  color: var(--amber);
+  font-weight: 700;
+}
+
+.device-panel .card-caption {
+  margin-top: 12px;
+}
+
+.radio-help {
+  position: relative;
+  margin: 8px 0 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.radio-help summary {
+  cursor: pointer;
+  color: var(--teal);
+}
+
+.radio-help-bubble {
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: #d3deeb;
+  line-height: 1.5;
+}
+
+.radio-help-bubble p:last-child {
+  margin-bottom: 0;
+}
+
+dialog {
+  width: min(440px, calc(100% - 32px));
+  padding: 24px;
+  border: 1px solid #704551;
+  border-radius: 14px;
+  background: var(--surface);
+  color: #e9f0f8;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 70%);
+}
+
+dialog h2 {
+  margin-bottom: 12px;
+}
+
+dialog p {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+dialog .form-error {
+  color: #ff9a9a;
+}
+
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
 }
 
 .field-help {
@@ -437,6 +546,30 @@ h3 {
   margin: 0;
   color: var(--soft);
   font-size: 11px;
+}
+
+.traffic-summary {
+  display: grid;
+  gap: 7px;
+  margin: 14px 0 8px;
+}
+
+.traffic-summary div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 11px;
+}
+
+.traffic-summary dt {
+  color: var(--muted);
+}
+
+.traffic-summary dd {
+  margin: 0;
+  color: #d7e5f2;
+  overflow-wrap: anywhere;
 }
 
 .signal-snapshot {

@@ -14,7 +14,7 @@ import type {
   SeriesOption,
 } from 'echarts';
 import { CanvasRenderer } from 'echarts/renderers';
-import type { Incident, Probe, Sample } from './api';
+import type { Incident, Probe, Sample, TrafficPoint } from './api';
 
 echarts.use([
   AriaComponent,
@@ -54,6 +54,7 @@ export interface TelemetryMetric {
   unit: string;
   direction: MetricDirection;
   data: TelemetryPoint[];
+  partialTimestamps?: string[];
 }
 
 export interface SnapshotMetric {
@@ -85,7 +86,26 @@ export interface DashboardChartData {
 
 export interface DashboardChartController {
   update(data: DashboardChartData, selectedMetricKeys: ReadonlySet<string>): void;
+  highlight(key: string | null): void;
   dispose(): void;
+}
+
+export function formatDeviceUptime(value: unknown): string {
+  if ((typeof value !== 'string' && typeof value !== 'number') ||
+      (typeof value === 'string' && !/^\d+$/.test(value.trim()))) return 'Unavailable';
+  const seconds = Number(value);
+  if (!Number.isSafeInteger(seconds) || seconds < 0) return 'Unavailable';
+  return `${Math.floor(seconds / 3600)} h ${Math.floor(seconds % 3600 / 60)} min`;
+}
+
+export function telemetryLineStyle(
+  key: string, highlighted: string | null, color: string,
+): { width: number; color: string; opacity: number } {
+  return {
+    width: 1,
+    color: key === highlighted ? '#ff3b4f' : color,
+    opacity: highlighted && key !== highlighted ? 0.25 : 1,
+  };
 }
 
 const telemetryDefinitions = [
@@ -347,6 +367,32 @@ function median(values: number[]): number {
     : sortedValues[middle];
 }
 
+export function buildDailyTrafficMetrics(points: TrafficPoint[]): TelemetryMetric[] {
+  const definitions = [
+    { key: 'traffic.daily_download', label: 'Daily download', value: 'download_bytes', partial: 'download_partial' },
+    { key: 'traffic.daily_upload', label: 'Daily upload', value: 'upload_bytes', partial: 'upload_partial' },
+  ] as const;
+  const sorted = [...points].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+  return definitions.flatMap((definition) => {
+    const data: TelemetryPoint[] = [];
+    const partialTimestamps: string[] = [];
+    let previousDay: string | null = null;
+    for (const point of sorted) {
+      if (previousDay !== null && previousDay !== point.day) {
+        data.push([new Date(Date.parse(point.timestamp) - 1).toISOString(), null]);
+      }
+      data.push([point.timestamp, point[definition.value]]);
+      if (point[definition.partial]) partialTimestamps.push(point.timestamp);
+      previousDay = point.day;
+    }
+    if (!data.some(([, value]) => isFiniteNumber(value))) return [];
+    return [{
+      key: definition.key, label: definition.label, group: 'transfer' as const,
+      unit: 'B', direction: 'higher' as const, data, partialTimestamps,
+    }];
+  });
+}
+
 export function normalizeTelemetryMetric(metric: TelemetryMetric): ChartSeries {
   const validValues = metric.data.flatMap(([, value]) =>
     isFiniteNumber(value) ? [value] : [],
@@ -402,6 +448,8 @@ const telemetryColors = new Map<string, string>(
     colors[index],
   ]),
 );
+telemetryColors.set('traffic.daily_download', '#f4d06f');
+telemetryColors.set('traffic.daily_upload', '#a0e8af');
 
 export function buildTelemetryChartSeries(
   metrics: TelemetryMetric[],
@@ -425,7 +473,19 @@ export function formatTelemetryValue(value: number, unit: string): string {
     if (value >= 1_000) return `${compact(value / 1_000)} kbit/s`;
     return `${compact(value)} b/s`;
   }
+  if (unit === 'B') {
+    if (value >= 1_000_000_000_000) return `${compact(value / 1_000_000_000_000)} TB`;
+    if (value >= 1_000_000_000) return `${compact(value / 1_000_000_000)} GB`;
+    if (value >= 1_000_000) return `${compact(value / 1_000_000)} MB`;
+    if (value >= 1_000) return `${compact(value / 1_000)} kB`;
+    return `${compact(value)} B`;
+  }
   return unit ? `${compact(value)} ${unit}` : compact(value);
+}
+
+export function formatTrafficAmount(value: number | null, partial: boolean): string {
+  if (!isFiniteNumber(value)) return 'Unavailable';
+  return `${formatTelemetryValue(value, 'B')}${partial ? ' (partial)' : ''}`;
 }
 
 function classifyTrend(
@@ -651,6 +711,9 @@ export function renderDashboardCharts(
   const connectivityChart = echarts.init(connectivityElement, undefined, {
     renderer: 'canvas',
   });
+  let highlightedKey: string | null = null;
+  let latestData = data;
+  let latestSelectedKeys = selectedMetricKeys;
 
   const setOptions = (
     chartData: DashboardChartData,
@@ -669,7 +732,7 @@ export function renderDashboardCharts(
       showSymbol: false,
       connectNulls: false,
       smooth: 0.18,
-      lineStyle: { width: 2 },
+      lineStyle: telemetryLineStyle(series.key, highlightedKey, series.color),
       itemStyle: { color: series.color },
     }));
     const reachabilityLanes = buildReachabilityLanes(chartData.connectivitySeries);
@@ -702,9 +765,11 @@ export function renderDashboardCharts(
           ([pointTimestamp]) => Date.parse(pointTimestamp) === timestampMs,
         );
         const rawValue = point?.[1];
-        return isFiniteNumber(rawValue)
-          ? formatTelemetryValue(rawValue, metric.unit)
-          : String(normalizedValue);
+        if (!isFiniteNumber(rawValue)) return String(normalizedValue);
+        const partial = metric.partialTimestamps?.some(
+          (pointTimestamp) => Date.parse(pointTimestamp) === timestampMs,
+        );
+        return `${formatTelemetryValue(rawValue, metric.unit)}${partial ? ' (partial)' : ''}`;
       },
     );
     telemetryChart.setOption({
@@ -777,7 +842,13 @@ export function renderDashboardCharts(
 
   return {
     update(chartData, selectedKeys) {
+      latestData = chartData;
+      latestSelectedKeys = selectedKeys;
       setOptions(chartData, selectedKeys);
+    },
+    highlight(key) {
+      highlightedKey = key && latestSelectedKeys.has(key) ? key : null;
+      setOptions(latestData, latestSelectedKeys);
     },
     dispose() {
       disposed = true;

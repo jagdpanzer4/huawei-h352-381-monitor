@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import traceback
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Awaitable, Callable
 
 import httpx
@@ -22,6 +22,8 @@ from huawei_monitor.db import Database
 from huawei_monitor.models import ModemSnapshot, ProbeCheck, SampleRecord
 from huawei_monitor.modem import ModemReader
 from huawei_monitor.probes import OutageDetector, _probe_name, run_probe
+from huawei_monitor.traffic import WARSAW
+from huawei_monitor.traffic_service import finalize_traffic_day
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -37,6 +39,14 @@ _EXPECTED_MODEM_FAILURES = (
     ResponseErrorNotSupportedException,
 )
 _RETENTION_INTERVAL_SECONDS = 24 * 60 * 60
+_DEVICE_INFORMATION_FIELDS = {
+    "DeviceName", "SerialNumber", "Imei", "HardwareVersion",
+    "SoftwareVersion", "WebUIVersion", "Iccid", "ProductFamily",
+}
+_DYNAMIC_INFORMATION_FIELDS = {
+    "uptime", "WanIPAddress", "WanIPv6Address", "wan_dns_address",
+    "wan_ipv6_dns_address", "workmode",
+}
 
 
 def _log_unexpected_failure(operation: str, error: Exception) -> None:
@@ -68,6 +78,11 @@ class Monitor:
         self.http_client = http_client
         self.outage_detector = OutageDetector(database)
         self._health_issues: set[str] = set()
+        self._device_info_last_read: datetime | None = None
+        self._modem_was_reachable = False
+        self.modem_lock = asyncio.Lock()
+        self._reboot_lock = asyncio.Lock()
+        self._traffic_day: date | None = None
 
     @property
     def health_state(self) -> str:
@@ -79,9 +94,17 @@ class Monitor:
     def _mark_healthy(self, component: str) -> None:
         self._health_issues.discard(component)
 
+    async def reboot(self) -> None:
+        if self._reboot_lock.locked():
+            raise RuntimeError("reboot already in progress")
+        async with self._reboot_lock:
+            async with self.modem_lock:
+                await asyncio.to_thread(self.modem_reader.reboot)
+
     async def run_modem_poll(self) -> SampleRecord:
         try:
-            snapshot = await asyncio.to_thread(self.modem_reader.read)
+            async with self.modem_lock:
+                snapshot = await asyncio.to_thread(self.modem_reader.read)
         except _EXPECTED_MODEM_FAILURES as error:
             self._mark_degraded("modem")
             read_errors = {
@@ -116,19 +139,53 @@ class Monitor:
                 self._mark_degraded("modem")
             else:
                 self._mark_healthy("modem")
+            prefix = "device.information."
+            information = {
+                name.removeprefix(prefix): value
+                for name, value in snapshot.metrics.items()
+                if name.startswith(prefix)
+                and name.removeprefix(prefix) in _DEVICE_INFORMATION_FIELDS
+                and value is not None
+                and (not isinstance(value, str) or value.strip())
+            }
+            if information and (
+                self._device_info_last_read is None
+                or not self._modem_was_reachable
+                or snapshot.timestamp - self._device_info_last_read >= timedelta(days=1)
+            ):
+                await self.database.save_device_information(snapshot.timestamp, information)
+                self._device_info_last_read = snapshot.timestamp
+            dynamic_metrics = {
+                name: value for name, value in snapshot.metrics.items()
+                if not name.startswith(prefix)
+                or name.removeprefix(prefix) in _DYNAMIC_INFORMATION_FIELDS
+            }
             sample = SampleRecord(
                 timestamp=snapshot.timestamp,
-                metrics=snapshot.metrics,
+                metrics=dynamic_metrics,
                 read_errors=safe_errors,
                 modem_reachable=reachable,
             )
 
+        self._modem_was_reachable = sample.modem_reachable
+        if self._traffic_day is None:
+            previous_sample = await self.database.get_latest_sample()
+            if previous_sample is not None:
+                self._traffic_day = previous_sample.timestamp.astimezone(WARSAW).date()
+        sample_day = sample.timestamp.astimezone(WARSAW).date()
         try:
             await self.database.save_sample(sample)
+            if self._traffic_day is not None and self._traffic_day < sample_day:
+                for day in {self._traffic_day, sample_day - timedelta(days=1)}:
+                    await finalize_traffic_day(
+                        self.database, day, self.settings.sample_interval_seconds
+                    )
         except Exception as error:
             _log_unexpected_failure("sample persistence", error)
             self._mark_degraded("database")
             raise
+        if self._traffic_day is None or sample_day > self._traffic_day:
+            self._traffic_day = sample_day
         self._mark_healthy("database")
         return sample
 
@@ -234,3 +291,5 @@ class Monitor:
     async def initialize(self) -> None:
         await self.database.initialize()
         await self.outage_detector.restore()
+        yesterday = datetime.now(WARSAW).date() - timedelta(days=1)
+        await finalize_traffic_day(self.database, yesterday, self.settings.sample_interval_seconds)

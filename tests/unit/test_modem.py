@@ -6,8 +6,20 @@ from huawei_lte_api.exceptions import (
     ResponseErrorNotSupportedException,
     ResponseErrorException,
 )
+from huawei_lte_api.enums.device import ControlModeEnum
 
 from huawei_monitor.modem import ModemReader
+
+
+def test_reboot_sends_only_the_explicit_reboot_control() -> None:
+    client = make_client()
+    calls = []
+    client.device.set_control = calls.append
+    with patch("huawei_monitor.modem.Connection"), patch(
+        "huawei_monitor.modem.Client", return_value=client
+    ):
+        ModemReader("http://router", "user", "secret").reboot()
+    assert calls == [ControlModeEnum.REBOOT]
 
 
 def make_client() -> SimpleNamespace:
