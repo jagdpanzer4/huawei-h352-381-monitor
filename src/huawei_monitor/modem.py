@@ -56,6 +56,9 @@ class ModemReader:
                 try:
                     response = getattr(getattr(client, section), method)()
                     if not isinstance(response, Mapping):
+                        if namespace == "monitoring.traffic_statistics":
+                            read_errors[namespace] = "probe failed"
+                            continue
                         raise TypeError("response is not a mapping")
                     _add_metrics(metrics, namespace, response)
                 except ResponseErrorNotSupportedException:

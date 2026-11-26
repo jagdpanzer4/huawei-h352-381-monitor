@@ -95,6 +95,21 @@ def test_unsupported_traffic_statistics_does_not_disrupt_other_reads() -> None:
     assert snapshot.read_errors["monitoring.traffic_statistics"] == "not supported"
 
 
+def test_malformed_traffic_statistics_does_not_disrupt_other_reads() -> None:
+    client = make_client()
+    client.monitoring.traffic_statistics = lambda: ["unexpected", "response"]
+
+    with (
+        patch("huawei_monitor.modem.Connection"),
+        patch("huawei_monitor.modem.Client", return_value=client),
+    ):
+        snapshot = ModemReader("http://router", "user", "secret").read()
+
+    assert "monitoring.status.CurrentConnectTime" in snapshot.metrics
+    assert "device.signal.rsrp" in snapshot.metrics
+    assert snapshot.read_errors["monitoring.traffic_statistics"] == "probe failed"
+
+
 def test_unsupported_response_marks_only_its_group_unavailable() -> None:
     client = make_client()
 
@@ -158,4 +173,16 @@ def test_unexpected_reader_failure_is_not_hidden_as_a_partial_snapshot() -> None
         patch("huawei_monitor.modem.Client", return_value=client),
     ):
         with pytest.raises(ValueError, match="unexpected response shape"):
+            ModemReader("http://router", "user", "secret").read()
+
+
+def test_non_mapping_response_from_other_read_group_still_raises_type_error() -> None:
+    client = make_client()
+    client.device.signal = lambda: ["unexpected", "response"]
+
+    with (
+        patch("huawei_monitor.modem.Connection"),
+        patch("huawei_monitor.modem.Client", return_value=client),
+    ):
+        with pytest.raises(TypeError, match="response is not a mapping"):
             ModemReader("http://router", "user", "secret").read()
