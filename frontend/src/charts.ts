@@ -34,6 +34,12 @@ export interface ChartSeries {
   data: Point[];
 }
 
+export interface ReachabilityLane {
+  name: string;
+  color: string;
+  data: Point[];
+}
+
 export interface TimelineMarker {
   timestamp: string;
   kind: 'incident' | 'recovery';
@@ -44,6 +50,41 @@ export interface DashboardChartData {
   radioSeries: ChartSeries[];
   connectivitySeries: ChartSeries[];
   markers: TimelineMarker[];
+}
+
+const modemReachabilityColor = '#f0a85e';
+const probeReachabilityColors = ['#52b99c', '#a58bd8', '#8cc4a5', '#9279c8'];
+
+function probeIdentity(name: string): string {
+  if (!name.startsWith('Probe: ')) return name;
+  return name.slice('Probe: '.length).split(' (', 1)[0] || name;
+}
+
+function probeReachabilityColor(name: string): string {
+  let hash = 0;
+  for (const character of probeIdentity(name)) {
+    hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  }
+  return probeReachabilityColors[hash % probeReachabilityColors.length] ?? '#52b99c';
+}
+
+export function buildReachabilityLanes(
+  series: ChartSeries[],
+): ReachabilityLane[] {
+  return series.map((item, laneIndex) => {
+    const color =
+      item.name === 'Modem'
+        ? modemReachabilityColor
+        : probeReachabilityColor(item.name);
+    return {
+      name: item.name,
+      color,
+      data: item.data.map(([timestamp, value]): Point => [
+        timestamp,
+        value === 1 ? laneIndex : null,
+      ]),
+    };
+  });
 }
 
 export function transformDashboardData(
@@ -195,6 +236,10 @@ function baseChartOptions(
   series: SeriesOption[],
   markers: TimelineMarker[],
   emptyText: string,
+  formatTooltipValue: (seriesName: string, value: number) => string = (
+    _seriesName,
+    value,
+  ) => String(value),
 ): EChartsOption {
   const plottedSeries =
     markers.length > 0
@@ -234,7 +279,7 @@ function baseChartOptions(
             const marker = typeof item.marker === 'string' ? item.marker : '';
             return typeof value !== 'number' || !Number.isFinite(value)
               ? ''
-              : `<div>${marker}${escapeHtml(seriesName)}: <strong>${value}</strong></div>`;
+              : `<div>${marker}${escapeHtml(seriesName)}: <strong>${escapeHtml(formatTooltipValue(seriesName, value))}</strong></div>`;
           })
           .filter(Boolean)
           .join('');
@@ -302,20 +347,20 @@ export function renderDashboardCharts(
       data: series.data,
     }),
   );
-  const connectivitySeries: SeriesOption[] =
-    data.connectivitySeries.map((series, index) => ({
-      name: series.name,
+  const reachabilityLanes = buildReachabilityLanes(data.connectivitySeries);
+  const connectivitySeries: SeriesOption[] = reachabilityLanes.map(
+    (lane, index) => ({
+      name: lane.name,
       type: 'line',
       step: 'end',
       showSymbol: false,
       connectNulls: false,
-      lineStyle: { width: 2.5 },
-      data: series.data,
-      itemStyle: {
-        color: series.name === 'Modem' ? '#79a7ff' : colors[index % colors.length],
-      },
+      lineStyle: { width: 12 },
+      itemStyle: { color: lane.color },
+      data: lane.data,
       markLine: index === 0 ? markerLines(data.markers) : undefined,
-    }));
+    }),
+  );
 
   radioChart.setOption(
     baseChartOptions(
@@ -329,7 +374,9 @@ export function renderDashboardCharts(
       connectivitySeries,
       data.markers,
       'No connectivity history for this range',
+      () => 'Reachable',
     ),
+    grid: { top: 34, right: 24, bottom: 36, left: 140 },
     legend: {
       show: connectivitySeries.length > 1,
       top: 0,
@@ -338,15 +385,19 @@ export function renderDashboardCharts(
     },
     yAxis: {
       type: 'value',
-      min: 0,
-      max: 1,
+      min: -0.5,
+      max: Math.max(reachabilityLanes.length - 0.5, 0.5),
       interval: 1,
+      inverse: true,
       axisLabel: {
         color: '#91a4bb',
-        formatter: (value: number) => (value === 1 ? 'Online' : 'Offline'),
+        width: 108,
+        overflow: 'truncate',
+        formatter: (value: number) => reachabilityLanes[value]?.name ?? '',
       },
       axisLine: { show: false },
-      splitLine: { lineStyle: { color: '#24364d', type: 'dashed' } },
+      axisTick: { show: false },
+      splitLine: { show: false },
     },
   });
 

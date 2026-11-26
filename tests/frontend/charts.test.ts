@@ -1,8 +1,51 @@
 import { describe, expect, it } from 'vitest';
 
-import { transformDashboardData } from '../../frontend/src/charts';
+import { buildReachabilityLanes, transformDashboardData, type ChartSeries } from '../../frontend/src/charts';
 
 describe('transformDashboardData', () => {
+  it('maps each source to a colored lane and turns failures and missing readings into gaps', () => {
+    const timestamp1 = '2026-11-25T10:00:00Z';
+    const timestamp2 = '2026-11-25T10:00:15Z';
+    const timestamp3 = '2026-11-25T10:00:30Z';
+
+    const probeTwo: ChartSeries = {
+      name: 'Probe: probe-2 (www.cloudflare.com)',
+      data: [[timestamp1, 0], [timestamp2, 1], [timestamp3, 1]],
+    };
+    const series: ChartSeries[] = [
+      {
+        name: 'Modem',
+        data: [[timestamp1, 1], [timestamp2, 0], [timestamp3, 1]],
+      },
+      {
+        name: 'Probe: probe-1 (www.google.com)',
+        data: [[timestamp1, 1], [timestamp2, 0], [timestamp3, null]],
+      },
+      probeTwo,
+    ];
+    const lanes = buildReachabilityLanes(series);
+
+    expect(lanes).toEqual([
+      {
+        name: 'Modem',
+        color: '#f0a85e',
+        data: [[timestamp1, 0], [timestamp2, null], [timestamp3, 0]],
+      },
+      {
+        name: 'Probe: probe-1 (www.google.com)',
+        color: '#52b99c',
+        data: [[timestamp1, 1], [timestamp2, null], [timestamp3, null]],
+      },
+      {
+        name: 'Probe: probe-2 (www.cloudflare.com)',
+        color: '#a58bd8',
+        data: [[timestamp1, null], [timestamp2, 2], [timestamp3, 2]],
+      },
+    ]);
+    expect(new Set(lanes.map((lane) => lane.color)).size).toBe(3);
+    expect(buildReachabilityLanes([probeTwo])[0].color).toBe(lanes[2].color);
+  });
+
   it('keeps missing and string-valued metrics as gaps while preserving numeric values', () => {
     const result = transformDashboardData(
       [

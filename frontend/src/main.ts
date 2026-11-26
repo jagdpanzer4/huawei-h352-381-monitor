@@ -93,9 +93,9 @@ app.innerHTML = `
         </div>
         <div class="chart-section connectivity-section">
           <div class="chart-title"><h3>Reachability</h3><span>Modem and independent internet probes</span></div>
-          <div id="connectivity-chart" class="chart chart-connectivity" role="img" aria-label="Time series of modem and individual internet probe reachability"></div>
+          <div id="connectivity-chart" class="chart chart-connectivity" role="img" aria-label="Availability lanes for modem and individual internet probes"></div>
         </div>
-        <p class="chart-footnote"><span class="legend-line" aria-hidden="true"></span> Incident start <span class="legend-recovery" aria-hidden="true"></span> Recovery · Missing readings are shown as gaps</p>
+        <p class="chart-footnote"><span class="legend-line" aria-hidden="true"></span> Incident start <span class="legend-recovery" aria-hidden="true"></span> Recovery · Unavailable or missing readings are shown as gaps</p>
       </section>
 
       <section class="panel incidents-panel" aria-labelledby="incidents-title">
