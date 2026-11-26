@@ -28,10 +28,24 @@ stored independently, and retention pruning runs once per day while preserving
 open incidents.
 
 The authenticated read-only endpoint `/api/v1/probes` returns probe history as
-`items` with `timestamp`, `name`, `success`, and sanitized `error`, plus
+`items` with `timestamp`, `name`, stable configured-slot `probe_name`,
+`success`, and sanitized `error`, plus
 `limit` and `offset`. It accepts the same UTC `start` and `end` retention
 bounds and pagination as `/api/v1/samples`. The dashboard charts each probe
 separately from modem reachability.
+Existing database rows created before probe identifiers were added retain a
+null `probe_name` and are grouped by their legacy hostname; same-host legacy
+results cannot be distinguished retrospectively.
+
+## Dashboard
+
+Build the bundled local assets with `cd frontend && npm ci && npm run build`,
+then start the service from the project root and open `http://localhost:8000/`.
+FastAPI serves `frontend/dist` at `/` and keeps `/api/v1/*`, `/docs`, and
+`/healthz` available on the same origin. The production container must place
+the build at `frontend/dist` relative to its working directory. If the build
+directory is absent, the API still starts but the dashboard is unavailable.
+The dashboard requests the API token at runtime and keeps it only in memory.
 
 ## Verify modem compatibility
 

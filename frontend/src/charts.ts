@@ -50,6 +50,7 @@ export function transformDashboardData(
   samples: Sample[],
   incidents: Incident[],
   probes: Probe[] = [],
+  probeIntervalSeconds = 15,
 ): DashboardChartData {
   const orderedSamples = [...samples].sort(
     (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp),
@@ -86,25 +87,34 @@ export function transformDashboardData(
     });
   }
 
-  const probeTimestamps = [...new Set(probes.map((probe) => probe.timestamp))]
-    .sort((left, right) => Date.parse(left) - Date.parse(right));
-  const probesByName = new Map<string, Map<string, number>>();
-  for (const probe of probes) {
-    let points = probesByName.get(probe.name);
-    if (!points) {
-      points = new Map();
-      probesByName.set(probe.name, points);
+  const intervalMs = probeIntervalSeconds * 1000;
+  const orderedProbes = [...probes].sort(
+    (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp),
+  );
+  const cycles: { timestamp: string; points: Map<string, Probe> }[] = [];
+  const probeNames = new Map<string, string>();
+  for (const probe of orderedProbes) {
+    const key = probe.probe_name ?? probe.name;
+    probeNames.set(key, probe.name);
+    let cycle = cycles.at(-1);
+    if (!cycle || Date.parse(probe.timestamp) - Date.parse(cycle.timestamp) > intervalMs * 0.4) {
+      if (cycle && Date.parse(probe.timestamp) - Date.parse(cycle.timestamp) > intervalMs * 1.5) {
+        cycles.push({
+          timestamp: new Date(Date.parse(cycle.timestamp) + intervalMs).toISOString(),
+          points: new Map(),
+        });
+      }
+      cycle = { timestamp: probe.timestamp, points: new Map() };
+      cycles.push(cycle);
     }
-    points.set(probe.timestamp, Number(probe.success));
+    cycle.points.set(key, probe);
   }
-  for (const [name, points] of [...probesByName.entries()].sort(([a], [b]) =>
-    a.localeCompare(b),
-  )) {
+  for (const [key, name] of [...probeNames.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     connectivitySeries.push({
-      name: `Probe: ${name}`,
-      data: probeTimestamps.map((timestamp) => [
-        timestamp,
-        points.get(timestamp) ?? null,
+      name: key === name ? `Probe: ${name}` : `Probe: ${key} (${name})`,
+      data: cycles.map((cycle) => [
+        cycle.points.get(key)?.timestamp ?? cycle.timestamp,
+        cycle.points.has(key) ? Number(cycle.points.get(key)!.success) : null,
       ]),
     });
   }

@@ -136,10 +136,11 @@ class Monitor:
         checked_at = datetime.now(UTC)
         unexpected_failure = False
 
-        async def check(client: httpx.AsyncClient, url: AnyHttpUrl) -> ProbeCheck:
+        async def check(client: httpx.AsyncClient, url: AnyHttpUrl, index: int) -> ProbeCheck:
             nonlocal unexpected_failure
             try:
-                return await run_probe(client, url, checked_at)
+                result = await run_probe(client, url, checked_at)
+                return result.model_copy(update={"probe_name": f"probe-{index}"})
             except Exception as error:
                 unexpected_failure = True
                 _log_unexpected_failure("connectivity probe", error)
@@ -147,6 +148,7 @@ class Monitor:
                 return ProbeCheck(
                     timestamp=checked_at,
                     name=_probe_name(str(url)),
+                    probe_name=f"probe-{index}",
                     success=False,
                     error="unexpected probe failure",
                 )
@@ -154,11 +156,11 @@ class Monitor:
         if self.http_client is None:
             async with httpx.AsyncClient() as client:
                 checks = await asyncio.gather(
-                    *(check(client, url) for url in self.settings.probe_urls)
+                    *(check(client, url, index) for index, url in enumerate(self.settings.probe_urls, 1))
                 )
         else:
             checks = await asyncio.gather(
-                *(check(self.http_client, url) for url in self.settings.probe_urls)
+                *(check(self.http_client, url, index) for index, url in enumerate(self.settings.probe_urls, 1))
             )
 
         try:

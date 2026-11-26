@@ -42,6 +42,7 @@ class ModemSnapshot(UTCModel):
 class ProbeCheck(UTCModel):
     timestamp: datetime
     name: str
+    probe_name: str | None = None
     success: bool
     error: str | None = None
 

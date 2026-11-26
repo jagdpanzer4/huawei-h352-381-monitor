@@ -32,6 +32,30 @@ def test_database_rejects_in_memory_path() -> None:
 
 
 @pytest.mark.asyncio
+async def test_initialize_migrates_existing_probe_history_without_losing_rows(tmp_path) -> None:
+    path = tmp_path / "legacy.db"
+    timestamp = datetime.now(UTC)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "CREATE TABLE probe_checks (id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, "
+            "name TEXT NOT NULL, success INTEGER NOT NULL, error TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO probe_checks (timestamp, name, success) VALUES (?, ?, ?)",
+            (timestamp.isoformat(), "legacy.example", 1),
+        )
+    database = Database(path)
+    await database.initialize()
+    await database.initialize()
+    results = await database.query_probes(
+        timestamp - timedelta(seconds=1), timestamp + timedelta(seconds=1), 10, 0,
+    )
+    assert len(results) == 1
+    assert results[0].name == "legacy.example"
+    assert results[0].probe_name is None
+
+
+@pytest.mark.asyncio
 async def test_round_trips_samples_and_independent_probe_checks(
     database: Database, sample_record: SampleRecord, probe_check: ProbeCheck
 ) -> None:

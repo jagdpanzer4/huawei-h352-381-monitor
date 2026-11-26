@@ -88,6 +88,8 @@ def test_valid_bearer_token_returns_typed_status_without_settings(api_client, au
         "modem_reachable": True,
         "internet_available": True,
         "last_sample_at": now.isoformat().replace("+00:00", "Z"),
+        "retention_days": 90,
+        "probe_interval_seconds": 15,
         "metrics": {"device.signal.rsrp": -83},
     }
     assert API_TOKEN not in response.text
@@ -115,6 +117,8 @@ def test_status_does_not_expose_data_older_than_retention(api_client, auth_heade
         "modem_reachable": None,
         "internet_available": None,
         "last_sample_at": None,
+        "retention_days": 90,
+        "probe_interval_seconds": 15,
         "metrics": {},
     }
 

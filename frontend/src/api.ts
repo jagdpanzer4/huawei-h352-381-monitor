@@ -5,6 +5,8 @@ export interface StatusResponse {
   internet_available: boolean | null;
   last_sample_at: string | null;
   metrics: Record<string, MetricValue>;
+  retention_days: number;
+  probe_interval_seconds: number;
 }
 
 export interface Sample {
@@ -16,6 +18,7 @@ export interface Sample {
 export interface Probe {
   timestamp: string;
   name: string;
+  probe_name?: string | null;
   success: boolean;
   error: string | null;
 }

@@ -128,6 +128,7 @@ describe('transformDashboardData', () => {
         { timestamp: '2026-11-25T10:00:00Z', name: 'probe-b', success: false, error: null },
         { timestamp: '2026-11-25T10:00:00Z', name: 'probe-a', success: true, error: null },
       ],
+      300,
     );
 
     expect(result.connectivitySeries).toEqual([
@@ -163,5 +164,47 @@ describe('transformDashboardData', () => {
     expect(result.connectivitySeries).toEqual([
       { name: 'Probe: probe-a', data: [['2026-11-25T10:00:00Z', 0]] },
     ]);
+  });
+
+  it('inserts a gap for a missing shared cycle but tolerates polling jitter', () => {
+    const result = transformDashboardData([], [], [
+      { timestamp: '2026-11-25T10:00:00Z', name: 'one.example', probe_name: 'probe-1', success: true, error: null },
+      { timestamp: '2026-11-25T10:00:00Z', name: 'two.example', probe_name: 'probe-2', success: true, error: null },
+      { timestamp: '2026-11-25T10:00:30Z', name: 'one.example', probe_name: 'probe-1', success: false, error: null },
+      { timestamp: '2026-11-25T10:00:30Z', name: 'two.example', probe_name: 'probe-2', success: true, error: null },
+      { timestamp: '2026-11-25T10:00:46Z', name: 'one.example', probe_name: 'probe-1', success: true, error: null },
+      { timestamp: '2026-11-25T10:00:46Z', name: 'two.example', probe_name: 'probe-2', success: true, error: null },
+    ], 15);
+
+    expect(result.connectivitySeries[0].data).toEqual([
+      ['2026-11-25T10:00:00Z', 1],
+      ['2026-11-25T10:00:15.000Z', null],
+      ['2026-11-25T10:00:30Z', 0],
+      ['2026-11-25T10:00:46Z', 1],
+    ]);
+    expect(result.connectivitySeries[1].data[1][1]).toBeNull();
+  });
+
+  it('separates stable probe identities sharing the same hostname', () => {
+    const result = transformDashboardData([], [], [
+      { timestamp: '2026-11-25T10:00:00Z', name: 'shared.example', probe_name: 'probe-1', success: true, error: null },
+      { timestamp: '2026-11-25T10:00:00Z', name: 'shared.example', probe_name: 'probe-2', success: false, error: null },
+    ], 15);
+
+    expect(result.connectivitySeries).toEqual([
+      { name: 'Probe: probe-1 (shared.example)', data: [['2026-11-25T10:00:00Z', 1]] },
+      { name: 'Probe: probe-2 (shared.example)', data: [['2026-11-25T10:00:00Z', 0]] },
+    ]);
+  });
+
+  it('groups small inter-probe timing jitter without introducing a missing reading', () => {
+    const result = transformDashboardData([], [], [
+      { timestamp: '2026-11-25T10:00:00Z', name: 'one', probe_name: 'probe-1', success: true, error: null },
+      { timestamp: '2026-11-25T10:00:01Z', name: 'two', probe_name: 'probe-2', success: true, error: null },
+      { timestamp: '2026-11-25T10:00:16Z', name: 'one', probe_name: 'probe-1', success: true, error: null },
+      { timestamp: '2026-11-25T10:00:17Z', name: 'two', probe_name: 'probe-2', success: true, error: null },
+    ], 15);
+    expect(result.connectivitySeries.map((series) => series.data.map((point) => point[1])))
+      .toEqual([[1, 1], [1, 1]]);
   });
 });

@@ -72,7 +72,7 @@ def test_probes_require_auth_and_filter_range_and_page(api_client, auth_headers)
     records = [
         ProbeCheck(timestamp=start - timedelta(seconds=1), name="outside", success=True),
         ProbeCheck(timestamp=start + timedelta(minutes=1), name="probe-a", success=True),
-        ProbeCheck(timestamp=start + timedelta(minutes=2), name="probe-b", success=False, error="secret detail"),
+        ProbeCheck(timestamp=start + timedelta(minutes=2), name="probe-b", probe_name="probe-2", success=False, error="secret detail"),
         ProbeCheck(timestamp=end + timedelta(seconds=1), name="outside", success=True),
     ]
     for record in records:
@@ -87,6 +87,7 @@ def test_probes_require_auth_and_filter_range_and_page(api_client, auth_headers)
         "items": [{
             "timestamp": records[2].timestamp.isoformat().replace("+00:00", "Z"),
             "name": "probe-b",
+            "probe_name": "probe-2",
             "success": False,
             "error": "probe failed",
         }],
@@ -124,6 +125,27 @@ def test_probe_names_never_echo_configured_credentials(api_client, auth_headers)
     assert response.json()["items"][0]["name"] == "[redacted]"
     assert API_TOKEN not in response.text
     assert MODEM_PASSWORD not in response.text
+
+
+def test_incidents_overlapping_range_include_recovery_and_open_outages(api_client, auth_headers):
+    client, database, _ = api_client
+    start, end = bounds()
+    before = start - timedelta(minutes=10)
+    recovered = start + timedelta(minutes=5)
+    included = asyncio.run(database.open_incident(IncidentRecord(
+        started_at=before, recovered_at=recovered, incident_type="internet",
+    )))
+    opened = asyncio.run(database.open_incident(IncidentRecord(
+        started_at=before, incident_type="modem",
+    )))
+    asyncio.run(database.open_incident(IncidentRecord(
+        started_at=before, recovered_at=start - timedelta(seconds=1), incident_type="old",
+    )))
+    response = client.get("/api/v1/incidents", params=params(start, end), headers=auth_headers)
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["items"]] == [included, opened]
+    assert response.json()["items"][0]["recovered_at"] == recovered.isoformat().replace("+00:00", "Z")
+    assert client.get("/api/v1/summary", params=params(start, end), headers=auth_headers).json()["incident_count"] == 2
 
 
 @pytest.mark.parametrize(

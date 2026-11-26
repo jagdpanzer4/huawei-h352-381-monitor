@@ -6,12 +6,14 @@ import re
 import secrets
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
 from huawei_monitor.config import Settings
@@ -37,6 +39,8 @@ class StatusResponse(APIModel):
     internet_available: bool | None
     last_sample_at: datetime | None
     metrics: dict[str, MetricValue]
+    retention_days: int
+    probe_interval_seconds: int
 
 
 class SampleResponse(APIModel):
@@ -54,6 +58,7 @@ class SamplesPage(APIModel):
 class ProbeResponse(APIModel):
     timestamp: datetime
     name: str
+    probe_name: str | None
     success: bool
     error: str | None
 
@@ -129,6 +134,13 @@ def _validate_bounds(
             detail="date range must be within the retained period and not in the future",
         )
     return start, end
+
+
+def _effective_retention_days(request: Request) -> int:
+    return min(
+        request.app.state.settings.retention_days,
+        request.app.state.database.retention_days,
+    )
 
 
 def _parse_fields(fields: str | None) -> set[str] | None:
@@ -271,6 +283,7 @@ def create_app(
     settings: Settings | None = None,
     database: Database | None = None,
     monitor: Monitor | None = None,
+    static_dir: Path | str = Path("frontend/dist"),
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -320,6 +333,8 @@ def create_app(
             internet_available=any(probe.success for probe in probes) if probes else None,
             last_sample_at=sample.timestamp if sample else None,
             metrics=_safe_metrics(sample.metrics, request.app.state.settings) if sample else {},
+            retention_days=_effective_retention_days(request),
+            probe_interval_seconds=request.app.state.settings.probe_interval_seconds,
         )
 
     @router.get("/api/v1/incidents", response_model=IncidentsPage)
@@ -332,7 +347,7 @@ def create_app(
         _: None = Depends(_authenticated_request),
     ) -> IncidentsPage:
         start, end = _validate_bounds(
-            start, end, request.app.state.settings.retention_days
+            start, end, _effective_retention_days(request)
         )
         rows = await request.app.state.database.query_incidents(start, end, limit, offset)
         return IncidentsPage(
@@ -355,7 +370,7 @@ def create_app(
         _: None = Depends(_authenticated_request),
     ) -> SamplesPage:
         start, end = _validate_bounds(
-            start, end, request.app.state.settings.retention_days
+            start, end, _effective_retention_days(request)
         )
         selected_fields = _parse_fields(fields)
         rows = await request.app.state.database.query_samples(start, end, limit, offset)
@@ -378,7 +393,7 @@ def create_app(
         _: None = Depends(_authenticated_request),
     ) -> ProbesPage:
         start, end = _validate_bounds(
-            start, end, request.app.state.settings.retention_days
+            start, end, _effective_retention_days(request)
         )
         rows = await request.app.state.database.query_probes(start, end, limit, offset)
         return ProbesPage(
@@ -386,6 +401,9 @@ def create_app(
                 ProbeResponse(
                     timestamp=row.timestamp,
                     name=_safe_text(row.name, request.app.state.settings),
+                    probe_name=_safe_text(row.probe_name, request.app.state.settings)
+                    if row.probe_name is not None
+                    else None,
                     success=row.success,
                     error=_safe_text(row.error, request.app.state.settings)
                     if row.error is not None
@@ -405,7 +423,7 @@ def create_app(
         _: None = Depends(_authenticated_request),
     ) -> SummaryResponse:
         start, end = _validate_bounds(
-            start, end, request.app.state.settings.retention_days
+            start, end, _effective_retention_days(request)
         )
         return SummaryResponse(
             **await request.app.state.database.query_summary(start, end)
@@ -421,7 +439,7 @@ def create_app(
         _: None = Depends(_authenticated_request),
     ) -> Response:
         start, end = _validate_bounds(
-            start, end, request.app.state.settings.retention_days
+            start, end, _effective_retention_days(request)
         )
         selected_fields = _parse_fields(fields) if kind == "samples" else None
         if kind == "samples":
@@ -431,4 +449,6 @@ def create_app(
         return _csv_response(kind, rows, selected_fields, request.app.state.settings)
 
     app.include_router(router, dependencies=[])
+    if Path(static_dir).is_dir():
+        app.mount("/", StaticFiles(directory=static_dir, html=True), name="dashboard")
     return app

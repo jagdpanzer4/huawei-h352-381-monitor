@@ -175,3 +175,95 @@ Command: `git diff --check`
 
 - The existing moderate npm audit advisory for required ECharts 5 remains unresolved; ECharts 6 is outside the task requirement.
 - Vite still warns that the 529.14 kB minified bundle exceeds its 500 kB threshold.
+
+## Final review follow-up
+
+- FastAPI serves the built `frontend/dist` at `/` without shadowing API or docs.
+- Probe timelines insert a null gap for missed cycles, tolerating polling jitter.
+- New probe checks persist distinct stable configured-slot identities, even for
+  URLs on the same host. Legacy rows remain hostname-grouped because their
+  individual identities cannot be reconstructed.
+- Incident queries, exports, and summary counts include incidents overlapping
+  the requested interval, including recoveries and previously open incidents.
+- Status exposes effective retention and probe interval; dashboard presets and
+  defaults stay within retention with a one-minute safety margin.
+
+### Frontend tests and build
+
+Command: `cd frontend && npm test -- --run && npm run build`
+
+```text
+> huawei-monitor-dashboard@1.0.0 test
+> vitest --root .. --run
+
+
+ RUN  v4.1.12 /Volumes/Drewutnia/IoT/huawei fixer.worktrees/mam-problem-z-modemem-huawei-h352-381-5g
+
+
+ Test Files  2 passed (2)
+      Tests  9 passed (9)
+   Start at  07:50:13
+   Duration  478ms (transform 42ms, setup 0ms, import 403ms, tests 10ms, environment 0ms)
+
+
+> huawei-monitor-dashboard@1.0.0 build
+> tsc --noEmit && vite build
+
+vite v8.3.8 building client environment for production...
+transforming...
+✓ 560 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.59 kB │ gzip:   0.36 kB
+dist/assets/index-CnAko4Dm.css    9.99 kB │ gzip:   3.01 kB
+dist/assets/index-BYTcFoAc.js   530.06 kB │ gzip: 176.59 kB
+
+[plugin builtin:vite-reporter]
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 131ms
+```
+
+### API suite
+
+Command: `python3 -m pytest -q tests/api`
+
+```text
+..............................                                           [100%]
+30 passed in 0.77s
+```
+
+### Full Python suite
+
+Command: `python3 -m pytest -q`
+
+```text
+........................................................................ [ 92%]
+......                                                                   [100%]
+78 passed in 1.44s
+```
+
+### Built-dashboard serving smoke test
+
+FastAPI `TestClient` against the default `frontend/dist` and an idle monitor:
+
+```text
+GET /: 200
+GET /assets/index-BYTcFoAc.js: 200
+GET /assets/index-CnAko4Dm.css: 200
+GET /docs: 200
+GET /api/v1/status (no token): 401
+```
+
+### Whitespace check
+
+Command: `git diff --check`
+
+```text
+(no output; exit status 0)
+```
+
+The existing moderate ECharts 5 audit advisory and Vite bundle-size warning
+remain unresolved; ECharts 5 is required by the task.

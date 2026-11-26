@@ -132,6 +132,26 @@ async def test_probe_cycle_persists_both_independent_probe_results(
 
 
 @pytest.mark.asyncio
+async def test_same_host_probes_have_distinct_stable_ids(database: Database) -> None:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(204, request=request))
+    ) as client:
+        monitor = Monitor(
+            _settings(probe_urls=("https://same.example/a", "https://same.example/b")),
+            database, http_client=client,
+        )
+        first = await monitor.run_probe_cycle()
+        second = await monitor.run_probe_cycle()
+    assert [check.probe_name for check in first] == ["probe-1", "probe-2"]
+    assert [check.probe_name for check in second] == ["probe-1", "probe-2"]
+    saved = await database.query_probes(
+        first[0].timestamp - timedelta(seconds=1),
+        second[0].timestamp + timedelta(seconds=1), 10, 0,
+    )
+    assert [check.probe_name for check in saved] == ["probe-1", "probe-2", "probe-1", "probe-2"]
+
+
+@pytest.mark.asyncio
 async def test_retention_prune_uses_configured_days_and_keeps_open_incidents(
     database: Database,
 ) -> None:

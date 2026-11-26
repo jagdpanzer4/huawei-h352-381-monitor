@@ -60,6 +60,7 @@ class Database:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     timestamp TEXT NOT NULL,
                     name TEXT NOT NULL,
+                    probe_name TEXT,
                     success INTEGER NOT NULL CHECK (success IN (0, 1)),
                     error TEXT
                 );
@@ -76,6 +77,10 @@ class Database:
                     ON incidents(started_at, id);
                 """
             )
+            cursor = await connection.execute("PRAGMA table_info(probe_checks)")
+            if "probe_name" not in {row["name"] for row in await cursor.fetchall()}:
+                await connection.execute("ALTER TABLE probe_checks ADD COLUMN probe_name TEXT")
+            await connection.commit()
 
     async def save_sample(self, sample: SampleRecord) -> None:
         read_errors = {
@@ -102,12 +107,13 @@ class Database:
         async with self._connect() as connection:
             await connection.execute(
                 """
-                INSERT INTO probe_checks (timestamp, name, success, error)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO probe_checks (timestamp, name, probe_name, success, error)
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 (
                     _timestamp(check.timestamp),
                     check.name,
+                    check.probe_name,
                     int(check.success),
                     sanitize_probe_error(check.error),
                 ),
@@ -230,7 +236,7 @@ class Database:
         async with self._connect() as connection:
             cursor = await connection.execute(
                 """
-                SELECT timestamp, name, success, error
+                SELECT timestamp, name, probe_name, success, error
                 FROM probe_checks
                 WHERE timestamp >= ? AND timestamp = (
                     SELECT timestamp
@@ -248,6 +254,7 @@ class Database:
             ProbeCheck(
                 timestamp=_datetime(row["timestamp"]),
                 name=row["name"],
+                probe_name=row["probe_name"],
                 success=bool(row["success"]),
                 error=row["error"],
             )
@@ -265,7 +272,7 @@ class Database:
         async with self._connect() as connection:
             cursor = await connection.execute(
                 """
-                SELECT timestamp, name, success, error
+                SELECT timestamp, name, probe_name, success, error
                 FROM probe_checks
                 WHERE timestamp >= ? AND timestamp <= ?
                 ORDER BY timestamp, id
@@ -278,6 +285,7 @@ class Database:
             ProbeCheck(
                 timestamp=_datetime(row["timestamp"]),
                 name=row["name"],
+                probe_name=row["probe_name"],
                 success=bool(row["success"]),
                 error=row["error"],
             )
@@ -293,11 +301,11 @@ class Database:
                 """
                 SELECT id, started_at, recovered_at, incident_type
                 FROM incidents
-                WHERE started_at >= ? AND started_at <= ?
+                WHERE started_at <= ? AND (recovered_at IS NULL OR recovered_at >= ?)
                 ORDER BY started_at, id
                 LIMIT ? OFFSET ?
                 """,
-                (_timestamp(start), _timestamp(end), limit, offset),
+                (_timestamp(end), _timestamp(start), limit, offset),
             )
             rows = await cursor.fetchall()
         return [
@@ -326,9 +334,9 @@ class Database:
                 """
                 SELECT COUNT(*), SUM(CASE WHEN recovered_at IS NULL THEN 1 ELSE 0 END)
                 FROM incidents
-                WHERE started_at >= ? AND started_at <= ?
+                WHERE started_at <= ? AND (recovered_at IS NULL OR recovered_at >= ?)
                 """,
-                (start_value, end_value),
+                (end_value, start_value),
             )
             sample_count = (await sample_cursor.fetchone())[0]
             probe_count = (await probe_cursor.fetchone())[0]

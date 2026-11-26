@@ -1,5 +1,6 @@
 import { ApiClient, ApiError, type Incident, type StatusResponse } from './api';
 import { renderDashboardCharts, transformDashboardData } from './charts';
+import { availableRanges, rangeBounds, selectDefaultRange } from './ranges';
 import './style.css';
 
 const app = document.querySelector<HTMLElement>('#app');
@@ -133,6 +134,7 @@ const rangeCaption = getElement<HTMLElement>('#range-caption');
 
 let client: ApiClient | null = null;
 let rangeHours = 24;
+let retentionDays: number | null = null;
 let disposeCharts: (() => void) | null = null;
 let refreshTimer: number | undefined;
 let requestSequence = 0;
@@ -253,16 +255,18 @@ function renderIncidents(incidents: Incident[]): void {
 }
 
 function updateRangeControls(): void {
+  const available = retentionDays === null ? [] : availableRanges(retentionDays);
   for (const button of document.querySelectorAll<HTMLButtonElement>('.range-button')) {
     const selected = Number(button.dataset.hours) === rangeHours;
     button.setAttribute('aria-pressed', String(selected));
+    button.disabled = !available.includes(Number(button.dataset.hours));
   }
   rangeCaption.textContent = `Last ${rangeLabels.get(rangeHours)} · local time`;
 }
 
 function currentRange(): [Date, Date] {
-  const end = new Date();
-  return [new Date(end.getTime() - rangeHours * 60 * 60 * 1000), end];
+  if (retentionDays === null) throw new Error('Retention is not available');
+  return rangeBounds(rangeHours, retentionDays);
 }
 
 function showAuthError(message: string): void {
@@ -281,6 +285,7 @@ function clearRefreshTimer(): void {
 function showAuthPanel(message?: string): void {
   requestSequence += 1;
   client = null;
+  retentionDays = null;
   clearRefreshTimer();
   disposeCharts?.();
   disposeCharts = null;
@@ -313,14 +318,21 @@ async function loadDashboard(): Promise<void> {
   const activeClient = client;
   if (!activeClient) return;
   const sequence = ++requestSequence;
-  const [start, end] = currentRange();
   dataError.hidden = true;
   refreshButton.disabled = true;
   updateServiceStatus('Refreshing', 'loading');
 
   try {
-    const [status, samples, incidents, probes] = await Promise.all([
-      activeClient.getStatus(),
+    const status = await activeClient.getStatus();
+    if (sequence !== requestSequence || activeClient !== client) return;
+    const available = availableRanges(status.retention_days);
+    if (retentionDays === null || !available.includes(rangeHours)) {
+      rangeHours = selectDefaultRange(status.retention_days);
+    }
+    retentionDays = status.retention_days;
+    updateRangeControls();
+    const [start, end] = currentRange();
+    const [samples, incidents, probes] = await Promise.all([
       activeClient.getSamples(start, end),
       activeClient.getIncidents(start, end),
       activeClient.getProbes(start, end),
@@ -333,7 +345,7 @@ async function loadDashboard(): Promise<void> {
     disposeCharts = renderDashboardCharts(
       getElement('#radio-chart'),
       getElement('#connectivity-chart'),
-      transformDashboardData(samples, incidents, probes),
+      transformDashboardData(samples, incidents, probes, status.probe_interval_seconds),
     );
   } catch (error) {
     if (sequence === requestSequence && activeClient === client) {
@@ -375,7 +387,7 @@ signoutButton.addEventListener('click', () => showAuthPanel());
 for (const button of document.querySelectorAll<HTMLButtonElement>('.range-button')) {
   button.addEventListener('click', () => {
     const selected = Number(button.dataset.hours);
-    if (!rangeLabels.has(selected)) return;
+    if (retentionDays === null || !availableRanges(retentionDays).includes(selected)) return;
     rangeHours = selected;
     updateRangeControls();
     void loadDashboard();
@@ -384,7 +396,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('.range-button
 
 for (const button of document.querySelectorAll<HTMLButtonElement>('.export-button')) {
   button.addEventListener('click', async () => {
-    if (!client) return;
+    if (!client || retentionDays === null) return;
     const kind = button.dataset.export;
     if (kind !== 'samples' && kind !== 'incidents') return;
     const activeClient = client;
