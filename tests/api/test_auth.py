@@ -196,11 +196,12 @@ def test_docs_are_generated_and_expose_only_explicit_write_routes(api_client):
         "/api/v1/device-information",
         "/api/v1/device-information/acknowledge",
         "/api/v1/reboot",
+        "/api/v1/reconnect",
         "/api/v1/traffic",
     }
     for path, path_item in paths.items():
         assert set(path_item) == ({"post"} if path in {
-            "/api/v1/reboot", "/api/v1/device-information/acknowledge"
+            "/api/v1/reboot", "/api/v1/reconnect", "/api/v1/device-information/acknowledge"
         } else {"get"})
 
     security_schemes = client.get("/openapi.json").json()["components"]["securitySchemes"]
@@ -217,7 +218,7 @@ def test_docs_are_generated_and_expose_only_explicit_write_routes(api_client):
         "/api/v1/traffic",
     ):
         assert {"HTTPBearer": []} in paths[path]["get"]["security"]
-    for path in ("/api/v1/reboot", "/api/v1/device-information/acknowledge"):
+    for path in ("/api/v1/reboot", "/api/v1/reconnect", "/api/v1/device-information/acknowledge"):
         assert {"HTTPBearer": []} in paths[path]["post"]["security"]
     assert "security" not in paths["/healthz"]["get"]
 

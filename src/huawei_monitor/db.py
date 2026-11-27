@@ -484,6 +484,57 @@ class Database:
             for row in rows
         ]
 
+    async def get_incident_contexts(
+        self, incidents: list[IncidentRecord], retained_since: datetime
+    ) -> list[tuple[list[SampleRecord], list[ProbeCheck]]]:
+        contexts: list[tuple[list[SampleRecord], list[ProbeCheck]]] = []
+        cutoff = _timestamp(retained_since)
+        async with self._connect() as connection:
+            for incident in incidents:
+                started = _timestamp(incident.started_at)
+                cursor = await connection.execute(
+                    """
+                    SELECT timestamp, metrics_json, read_errors_json, modem_reachable
+                    FROM samples
+                    WHERE timestamp >= ? AND timestamp < ?
+                    ORDER BY timestamp DESC, id DESC LIMIT 3
+                    """,
+                    (cutoff, started),
+                )
+                sample_rows = await cursor.fetchall()
+                samples = [
+                    SampleRecord(
+                        timestamp=_datetime(row["timestamp"]),
+                        metrics=json.loads(row["metrics_json"]),
+                        read_errors=json.loads(row["read_errors_json"]),
+                        modem_reachable=bool(row["modem_reachable"]),
+                    )
+                    for row in reversed(sample_rows)
+                ]
+                probes: list[ProbeCheck] = []
+                if incident.incident_type == "internet" and started >= cutoff:
+                    cursor = await connection.execute(
+                        """
+                        SELECT timestamp, name, probe_name, success, error
+                        FROM probe_checks
+                        WHERE timestamp = ? AND success = 0
+                        ORDER BY id
+                        """,
+                        (started,),
+                    )
+                    probes = [
+                        ProbeCheck(
+                            timestamp=_datetime(row["timestamp"]),
+                            name=row["name"],
+                            probe_name=row["probe_name"],
+                            success=bool(row["success"]),
+                            error=row["error"],
+                        )
+                        for row in await cursor.fetchall()
+                    ]
+                contexts.append((samples, probes))
+        return contexts
+
     async def query_summary(self, start: datetime, end: datetime) -> dict[str, int]:
         self._validate_range(start, end)
         start_value, end_value = _timestamp(start), _timestamp(end)

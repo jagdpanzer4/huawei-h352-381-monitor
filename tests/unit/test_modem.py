@@ -22,6 +22,33 @@ def test_reboot_sends_only_the_explicit_reboot_control() -> None:
     assert calls == [ControlModeEnum.REBOOT]
 
 
+def test_reconnect_accepts_only_modem_ok_response() -> None:
+    client = make_client()
+    calls = []
+
+    def reconnect():
+        calls.append("reconnect")
+        return "OK"
+
+    client.net.reconnect = reconnect
+    with patch("huawei_monitor.modem.Connection"), patch(
+        "huawei_monitor.modem.Client", return_value=client
+    ):
+        ModemReader("http://router", "user", "secret").reconnect()
+    assert calls == ["reconnect"]
+
+
+@pytest.mark.parametrize("response", ["ERROR", "", None, {"result": "OK"}])
+def test_reconnect_rejects_unexpected_modem_responses(response) -> None:
+    client = make_client()
+    client.net.reconnect = lambda: response
+    with patch("huawei_monitor.modem.Connection"), patch(
+        "huawei_monitor.modem.Client", return_value=client
+    ):
+        with pytest.raises(ValueError, match="Unexpected modem reconnect response"):
+            ModemReader("http://router", "user", "secret").reconnect()
+
+
 def make_client() -> SimpleNamespace:
     return SimpleNamespace(
         device=SimpleNamespace(

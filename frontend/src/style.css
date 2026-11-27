@@ -274,6 +274,18 @@ h3 {
   background: var(--surface-raised);
 }
 
+.button-reconnect {
+  border-color: #a97aef;
+  background: #593394;
+  color: #fff;
+  box-shadow: 0 0 18px rgb(151 96 233 / 45%);
+}
+
+.button-reconnect:hover:not(:disabled) {
+  background: #7044ae;
+  box-shadow: 0 0 24px rgb(151 96 233 / 65%);
+}
+
 .button-reboot {
   border-color: #ef5965;
   background: #9f2435;

@@ -98,6 +98,18 @@ export class ApiClient {
     await this.requestResponse('/api/v1/reboot', 'POST');
   }
 
+  async reconnect(): Promise<{ status: 'accepted' }> {
+    const response = await this.requestResponse('/api/v1/reconnect', 'POST');
+    const result: unknown = await response.json();
+    if (
+      typeof result !== 'object' || result === null ||
+      !('status' in result) || result.status !== 'accepted'
+    ) {
+      throw new ApiError('Unexpected reconnect response.', response.status);
+    }
+    return { status: 'accepted' };
+  }
+
   async getSamples(start: Date, end: Date): Promise<Sample[]> {
     return this.getPages<Sample>('/api/v1/samples', start, end);
   }

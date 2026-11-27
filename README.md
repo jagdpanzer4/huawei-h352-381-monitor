@@ -4,7 +4,7 @@ Local monitoring for a Huawei H352-381 5G CPE. The service records modem
 measurements, independent connectivity checks, and outage incidents in SQLite.
 The Linkwatch dashboard visualizes radio and transfer history, availability
 and traffic volumes. It runs locally and can suggest a modem reboot after an
-outage; it does not reboot the modem without an explicit user action.
+outage; reconnect and reboot actions require explicit user confirmation.
 
 ## Installation with Docker
 
@@ -67,7 +67,9 @@ Do not disable TLS verification.
 
 Open `http://127.0.0.1:8000/` on the NAS, or the configured LAN address and
 port from a trusted device. At first login, enter the API token in the
-dashboard prompt; it stays in browser memory and is needed again after reload.
+dashboard prompt. After successful authentication the token is saved in the
+tab's session storage, so reloading the tab keeps the session. Disconnect
+removes it; closing the tab normally ends the session.
 The dashboard and authenticated API share the same origin. Check
 `docker compose logs monitor` if startup fails. Available modem fields and
 reboot support can vary by firmware; use the checker below to inspect the
@@ -93,9 +95,8 @@ The API exposes samples, probes, incidents, summary and CSV export. Use
 `/docs` or the [AI diagnostics guide](docs/ai-diagnostics.md) for authenticated
 queries, pagination and safe interpretation. Probe history is at
 `/api/v1/probes`.
-Device information and the reboot action are available only to authenticated
-clients. A reboot is requested explicitly; the service never restarts the
-modem automatically.
+Device information and modem actions are available only to authenticated
+clients. The service never reconnects or reboots the modem automatically.
 
 The required ECharts 5 dependency has a moderate XSS advisory
 [GHSA-fgmj-fm8m-jvvx](https://github.com/advisories/GHSA-fgmj-fm8m-jvvx);
@@ -177,16 +178,30 @@ After connecting with the API token:
   each series independently; hover over it for actual values and units.
 - **Reachability** shows a separate lane for the modem and each internet
   probe. Gaps indicate failed or missing readings. Incident and recovery
-  markers, the incident list and CSV exports help investigate outages.
-- **Refresh** reloads the data; **Disconnect** clears the in-memory token.
-  **Reboot device** requires confirmation. After two failed cycles of both
-  probes, the dashboard also offers a reboot; it is never automatic.
+  markers, the incident list and CSV exports help investigate outages. Each
+  incident CSV row includes up to three retained modem samples from before
+  its start and failed internet probes from the first failure cycle, both as
+  timestamped JSON arrays. Context can precede the selected range; missing
+  records are represented by empty arrays.
+- **Refresh** reloads the data; **Disconnect** clears the tab's token.
+  **Reconnect network** opens a confirmation dialog and shows the modem's
+  response. The request uses Huawei's `net/reconnect` command without changing
+  the configured network selection; firmware determines whether it triggers
+  a full network registration. If it fails, the dialog suggests a reboot.
+  **Reboot device** requires separate confirmation. After two failed cycles
+  of both probes, the dashboard also offers a reboot; it is never automatic.
 
 FastAPI serves `frontend/dist` at `/` and keeps `/api/v1/*`, `/docs`, and
 `/healthz` available on the same origin. The production container must place
 the build at `frontend/dist` relative to its working directory. If the build
 directory is absent, the API still starts but the dashboard is unavailable.
-The dashboard requests the API token at runtime and keeps it only in memory.
+The dashboard keeps the token in browser `sessionStorage` after successful
+authentication. It is accessible to scripts running on the same origin, so
+use a trusted browser and restrict access to the service. Browser session
+restore or duplicated tabs may retain a copy; clear site data when necessary.
+The authenticated `POST /api/v1/reconnect` reports whether the modem accepted
+the request, not whether the network has recovered. Availability of the
+command depends on the modem's firmware.
 The red reboot control and the outage prompt both require a user action.
 The authenticated `POST /api/v1/reboot` sends a reboot request to the modem;
 an accepted request does not guarantee that the device has restarted.

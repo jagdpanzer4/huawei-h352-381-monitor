@@ -48,6 +48,14 @@ class ModemReader:
         ) as connection:
             Client(connection).device.set_control(ControlModeEnum.REBOOT)
 
+    def reconnect(self) -> None:
+        with Connection(
+            self._url, username=self._username, password=self._password, timeout=5
+        ) as connection:
+            response = Client(connection).net.reconnect()
+            if response != "OK":
+                raise ValueError("Unexpected modem reconnect response")
+
     def read(self) -> ModemSnapshot:
         metrics: dict[str, str | int | float | bool | None] = {}
         read_errors: dict[str, str] = {}

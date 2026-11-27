@@ -37,7 +37,10 @@ should use the same origin as the dashboard.
    and `offset` (default 0); continue until fewer than `limit` items are
    returned. `/api/v1/export.csv` takes the same bounds and `kind=samples` or
    `kind=incidents`, plus optional sample `fields`; it exports the full range.
-   Probe records are available through the paginated JSON endpoint, not CSV.
+   Incident CSV rows also contain JSON arrays of up to three retained modem
+   samples before each incident and failed probes from its initial cycle.
+   Context can precede the selected range; empty arrays mean no retained data.
+   Full probe history is available through the paginated JSON endpoint.
 5. Report observations, timestamps, missing evidence and plausible
    alternatives. Correlation is not proof of cause. Probe failures can be
    caused by the target or route as well as the connection; two failures do

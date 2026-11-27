@@ -134,6 +134,32 @@ async def test_reboot_rejects_duplicate_while_request_is_in_flight(database: Dat
 
 
 @pytest.mark.asyncio
+async def test_reconnect_and_reboot_reject_overlapping_actions(database: Database) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class Reader:
+        def reconnect(self) -> None:
+            started.set()
+            release.wait(timeout=2)
+
+        def reboot(self) -> None:
+            raise AssertionError("Reboot must not run during reconnect")
+
+    monitor = Monitor(_settings(), database, modem_reader=Reader())
+    task = asyncio.create_task(monitor.reconnect())
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        with pytest.raises(RuntimeError, match="already in progress"):
+            await monitor.reconnect()
+        with pytest.raises(RuntimeError, match="already in progress"):
+            await monitor.reboot()
+    finally:
+        release.set()
+        await task
+
+
+@pytest.mark.asyncio
 async def test_modem_poll_runs_reader_off_event_loop_and_persists_sample(
     database: Database,
 ) -> None:

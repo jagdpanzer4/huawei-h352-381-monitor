@@ -1,11 +1,14 @@
 import asyncio
 import csv
 import io
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from huawei_lte_api.exceptions import ResponseErrorNotSupportedException
 
 from huawei_monitor.models import IncidentRecord, ProbeCheck, SampleRecord
+from huawei_monitor.monitor import ModemActionInProgress
 from huawei_monitor.traffic import WARSAW, TrafficDay, day_bounds
 
 from conftest import API_TOKEN, MODEM_PASSWORD
@@ -139,6 +142,52 @@ def test_reboot_failure_is_explicit_and_sanitized(api_client, auth_headers):
     response = client.post("/api/v1/reboot", headers=auth_headers)
     assert response.status_code == 502
     assert MODEM_PASSWORD not in response.text
+
+
+def test_reconnect_requires_auth_and_same_origin_and_reports_acceptance(api_client, auth_headers):
+    client, _, monitor = api_client
+    calls = []
+
+    async def reconnect():
+        calls.append(True)
+
+    monitor.reconnect = reconnect
+    assert client.post("/api/v1/reconnect").status_code == 401
+    assert client.post(
+        "/api/v1/reconnect", headers={**auth_headers, "Origin": "https://evil.example"}
+    ).status_code == 403
+    assert calls == []
+    response = client.post("/api/v1/reconnect", headers=auth_headers)
+    assert response.status_code == 202
+    assert response.json() == {"status": "accepted"}
+    assert calls == [True]
+
+
+def test_reconnect_failure_is_explicit_and_sanitized(api_client, auth_headers):
+    client, _, monitor = api_client
+
+    async def reconnect():
+        raise ValueError(f"private response {MODEM_PASSWORD}")
+
+    monitor.reconnect = reconnect
+    response = client.post("/api/v1/reconnect", headers=auth_headers)
+    assert response.status_code == 502
+    assert MODEM_PASSWORD not in response.text
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [(ResponseErrorNotSupportedException("unsupported", 100002), 501),
+     (ModemActionInProgress("already in progress"), 409)],
+)
+def test_reconnect_reports_unsupported_and_busy(api_client, auth_headers, error, status):
+    client, _, monitor = api_client
+
+    async def reconnect():
+        raise error
+
+    monitor.reconnect = reconnect
+    assert client.post("/api/v1/reconnect", headers=auth_headers).status_code == status
 
 
 def test_acknowledgement_clears_device_changes(api_client, auth_headers):
@@ -527,6 +576,123 @@ def test_csv_exports_only_selected_metrics_and_escapes_cells(api_client, auth_he
     ]
     assert "rsrp" not in samples_response.text
     assert incident_rows[0]["incident_type"] == 'internet, "recovered"'
+
+
+def test_incident_csv_includes_preceding_samples_and_failed_start_cycle(api_client, auth_headers):
+    client, database, _ = api_client
+    started = datetime.now(UTC) - timedelta(minutes=5)
+    sample_times = [started - timedelta(minutes=n) for n in (4, 3, 2, 1)]
+    for index, timestamp in enumerate(sample_times):
+        asyncio.run(database.save_sample(SampleRecord(
+            timestamp=timestamp, modem_reachable=True,
+            metrics={
+                "device.signal.rsrp": -90 + index,
+                "device.signal.password": MODEM_PASSWORD,
+            },
+        )))
+    asyncio.run(database.save_sample(SampleRecord(
+        timestamp=started, modem_reachable=False, metrics={"device.signal.rsrp": -120}
+    )))
+    for name in ("probe-1", "probe-2"):
+        asyncio.run(database.save_probe(ProbeCheck(
+            timestamp=started, name=f"{name}.example", probe_name=name,
+            success=False, error="private details",
+        )))
+    asyncio.run(database.save_probe(ProbeCheck(
+        timestamp=started + timedelta(seconds=15), name="later.example", success=False,
+    )))
+    asyncio.run(database.open_incident(IncidentRecord(
+        started_at=started, incident_type="internet",
+    )))
+    response = client.get(
+        "/api/v1/export.csv",
+        params=params(started - timedelta(seconds=30), started + timedelta(minutes=1), kind="incidents"),
+        headers=auth_headers,
+    )
+    assert response.status_code == 200
+    row = list(csv.DictReader(io.StringIO(response.text)))[0]
+    samples = json.loads(row["preceding_samples"])
+    assert [sample["timestamp"] for sample in samples] == [
+        timestamp.isoformat() for timestamp in sample_times[-3:]
+    ]
+    assert [sample["metrics"]["device.signal.rsrp"] for sample in samples] == [-89, -88, -87]
+    assert all(sample["modem_reachable"] is True for sample in samples)
+    assert MODEM_PASSWORD not in response.text
+    probes = json.loads(row["failed_probes"])
+    assert [probe["probe_name"] for probe in probes] == ["probe-1", "probe-2"]
+    assert all(probe["timestamp"] == started.isoformat() for probe in probes)
+    assert all(probe["success"] is False and probe["error"] == "probe failed" for probe in probes)
+
+
+def test_incident_csv_handles_missing_context_for_each_incident(api_client, auth_headers):
+    client, database, _ = api_client
+    started = datetime.now(UTC) - timedelta(minutes=5)
+    asyncio.run(database.open_incident(IncidentRecord(started_at=started, incident_type="internet")))
+    asyncio.run(database.open_incident(IncidentRecord(
+        started_at=started + timedelta(minutes=1), incident_type="internet",
+    )))
+    response = client.get(
+        "/api/v1/export.csv",
+        params=params(started - timedelta(minutes=1), started + timedelta(minutes=2), kind="incidents"),
+        headers=auth_headers,
+    )
+    rows = list(csv.DictReader(io.StringIO(response.text)))
+    assert len(rows) == 2
+    assert all(json.loads(row["preceding_samples"]) == [] for row in rows)
+    assert all(json.loads(row["failed_probes"]) == [] for row in rows)
+
+
+def test_incident_csv_selects_context_for_each_incident(api_client, auth_headers):
+    client, database, _ = api_client
+    first = datetime.now(UTC) - timedelta(minutes=5)
+    second = first + timedelta(minutes=2)
+    for timestamp, value in (
+        (first - timedelta(seconds=30), -80),
+        (second - timedelta(seconds=30), -100),
+    ):
+        asyncio.run(database.save_sample(SampleRecord(
+            timestamp=timestamp, modem_reachable=True,
+            metrics={"device.signal.rsrp": value},
+        )))
+    for started in (first, second):
+        asyncio.run(database.open_incident(IncidentRecord(
+            started_at=started, incident_type="internet",
+        )))
+    response = client.get(
+        "/api/v1/export.csv",
+        params=params(first - timedelta(minutes=1), second + timedelta(minutes=1), kind="incidents"),
+        headers=auth_headers,
+    )
+    rows = list(csv.DictReader(io.StringIO(response.text)))
+    assert [
+        [sample["metrics"]["device.signal.rsrp"] for sample in json.loads(row["preceding_samples"])]
+        for row in rows
+    ] == [[-80], [-80, -100]]
+
+
+def test_incident_csv_does_not_expose_context_beyond_retention(api_client, auth_headers):
+    client, database, _ = api_client
+    now = datetime.now(UTC)
+    started = now - timedelta(days=90, seconds=30)
+    asyncio.run(database.save_sample(SampleRecord(
+        timestamp=started - timedelta(minutes=1), modem_reachable=True,
+        metrics={"device.signal.rsrp": -90},
+    )))
+    asyncio.run(database.save_probe(ProbeCheck(
+        timestamp=started, name="probe.example", success=False,
+    )))
+    asyncio.run(database.open_incident(IncidentRecord(
+        started_at=started, incident_type="internet",
+    )))
+    response = client.get(
+        "/api/v1/export.csv",
+        params=params(now - timedelta(days=90) + timedelta(seconds=5), now, kind="incidents"),
+        headers=auth_headers,
+    )
+    assert response.status_code == 200
+    row = list(csv.DictReader(io.StringIO(response.text)))[0]
+    assert json.loads(row["preceding_samples"]) == []
+    assert json.loads(row["failed_probes"]) == []
 
 
 def test_all_read_routes_leave_persisted_data_unchanged(api_client, auth_headers):

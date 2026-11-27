@@ -15,12 +15,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
+from huawei_lte_api.exceptions import ResponseErrorNotSupportedException
 from pydantic import BaseModel, ConfigDict
 
 from huawei_monitor.config import Settings
 from huawei_monitor.db import Database
 from huawei_monitor.models import IncidentRecord, ProbeCheck, SampleRecord
-from huawei_monitor.monitor import Monitor
+from huawei_monitor.monitor import ModemActionInProgress, Monitor
 from huawei_monitor.traffic import WARSAW, TrafficDay
 from huawei_monitor.traffic_service import load_traffic
 
@@ -279,6 +280,7 @@ def _csv_response(
     rows: list[SampleRecord] | list[IncidentRecord],
     fields: set[str] | None,
     settings: Settings,
+    incident_contexts: list[tuple[list[SampleRecord], list[ProbeCheck]]] | None = None,
 ) -> Response:
     output = io.StringIO(newline="")
     writer = csv.writer(output, lineterminator="\r\n")
@@ -297,14 +299,42 @@ def _csv_response(
             )
         filename = "samples.csv"
     else:
-        writer.writerow(("id", "started_at", "recovered_at", "incident_type"))
-        for incident in rows:
+        if incident_contexts is None:
+            raise ValueError("incident context is required for incident export")
+        writer.writerow((
+            "id", "started_at", "recovered_at", "incident_type",
+            "preceding_samples", "failed_probes",
+        ))
+        for incident, (samples, probes) in zip(rows, incident_contexts, strict=True):
+            preceding_samples = [
+                {
+                    "timestamp": sample.timestamp.isoformat(),
+                    "modem_reachable": sample.modem_reachable,
+                    "metrics": _safe_metrics(sample.metrics, settings),
+                }
+                for sample in samples
+            ]
+            failed_probes = [
+                {
+                    "timestamp": probe.timestamp.isoformat(),
+                    "name": _safe_text(probe.name, settings),
+                    "probe_name": (
+                        _safe_text(probe.probe_name, settings)
+                        if probe.probe_name is not None else None
+                    ),
+                    "success": probe.success,
+                    "error": _safe_text(probe.error, settings) if probe.error else None,
+                }
+                for probe in probes
+            ]
             writer.writerow(
                 (
                     incident.id,
                     incident.started_at.isoformat(),
                     incident.recovered_at.isoformat() if incident.recovered_at else "",
                     _safe_text(incident.incident_type, settings),
+                    json.dumps(preceding_samples, ensure_ascii=False, allow_nan=False, sort_keys=True),
+                    json.dumps(failed_probes, ensure_ascii=False, allow_nan=False, sort_keys=True),
                 )
             )
         filename = "incidents.csv"
@@ -497,6 +527,22 @@ def create_app(
             raise HTTPException(status_code=502, detail="Modem reboot request failed") from None
         return Response(status_code=202)
 
+    @router.post("/api/v1/reconnect", status_code=202)
+    async def reconnect(
+        request: Request, _: None = Depends(_authenticated_request)
+    ) -> dict[str, str]:
+        require_same_origin(request)
+        try:
+            await request.app.state.monitor.reconnect()
+        except ModemActionInProgress:
+            raise HTTPException(status_code=409, detail="A modem action is already in progress") from None
+        except ResponseErrorNotSupportedException:
+            raise HTTPException(status_code=501, detail="Modem reconnect is not supported") from None
+        except Exception:
+            _LOGGER.error("Modem reconnect request failed")
+            raise HTTPException(status_code=502, detail="Modem reconnect request failed") from None
+        return {"status": "accepted"}
+
     @router.get("/api/v1/incidents", response_model=IncidentsPage)
     async def incidents(
         request: Request,
@@ -604,9 +650,15 @@ def create_app(
         selected_fields = _parse_fields(fields) if kind == "samples" else None
         if kind == "samples":
             rows = await _all_samples(request.app.state.database, start, end)
+            contexts = None
         else:
             rows = await _all_incidents(request.app.state.database, start, end)
-        return _csv_response(kind, rows, selected_fields, request.app.state.settings)
+            contexts = await request.app.state.database.get_incident_contexts(
+                rows, datetime.now(UTC) - timedelta(days=_effective_retention_days(request))
+            )
+        return _csv_response(
+            kind, rows, selected_fields, request.app.state.settings, contexts
+        )
 
     app.include_router(router, dependencies=[])
     if Path(static_dir).is_dir():

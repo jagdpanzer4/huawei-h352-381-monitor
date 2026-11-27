@@ -12,6 +12,7 @@ import {
   type TelemetryMetric,
 } from './charts';
 import { availableRanges, rangeBounds, selectDefaultRange } from './ranges';
+import { TabSession } from './session';
 import './style.css';
 
 const app = document.querySelector<HTMLElement>('#app');
@@ -28,6 +29,7 @@ app.innerHTML = `
         <span class="local-indicator"><span aria-hidden="true"></span> PRIVATE LAN</span>
         <button id="refresh-button" class="button button-quiet" type="button" hidden>Refresh</button>
         <button id="signout-button" class="button button-quiet" type="button" hidden>Disconnect</button>
+        <button id="reconnect-button" class="button button-reconnect" type="button" hidden>Reconnect network</button>
         <button id="reboot-button" class="button button-reboot" type="button" hidden>Reboot device</button>
       </div>
     </header>
@@ -36,7 +38,7 @@ app.innerHTML = `
       <div class="auth-icon" aria-hidden="true">⌁</div>
       <p class="eyebrow">SECURE LOCAL ACCESS</p>
       <h1 id="auth-title">Your network, in view.</h1>
-      <p class="auth-copy">Enter your API token to open the private modem dashboard. The token stays in this page's memory and is sent only to this service.</p>
+      <p class="auth-copy">Enter your API token to open the private modem dashboard. It is saved for this browser tab and sent only to this service.</p>
       <form id="token-form" class="token-form">
         <label for="api-token">API token</label>
         <div class="token-control">
@@ -46,7 +48,7 @@ app.innerHTML = `
         <p id="token-help" class="field-help">Your service administrator can provide this token.</p>
         <p id="auth-error" class="form-error" role="alert" hidden></p>
       </form>
-      <p class="security-note"><span aria-hidden="true">●</span> No cloud relay · No saved credentials</p>
+      <p class="security-note"><span aria-hidden="true">●</span> No cloud relay · Tab session</p>
     </section>
 
     <section id="dashboard" hidden aria-labelledby="page-title">
@@ -60,6 +62,7 @@ app.innerHTML = `
       </div>
 
       <div id="data-error" class="error-banner" role="status" hidden></div>
+      <div id="session-warning" class="error-banner" role="status" hidden></div>
 
       <section class="status-grid" aria-label="Current connection status">
         <article class="status-card">
@@ -156,6 +159,17 @@ app.innerHTML = `
       </section>
 
       <footer class="page-footer"><span>LINKWATCH</span><span>Data remains on your local network</span></footer>
+      <dialog id="reconnect-dialog" aria-labelledby="reconnect-dialog-title" aria-describedby="reconnect-dialog-description">
+        <h2 id="reconnect-dialog-title">Reconnect network?</h2>
+        <p id="reconnect-dialog-description">The connection may be temporarily unavailable. The current network selection will not be changed.</p>
+        <p id="reconnect-output" role="status" aria-live="polite"></p>
+        <p id="reconnect-suggestion" hidden>If the connection does not recover, consider rebooting the modem.</p>
+        <div class="dialog-actions">
+          <button id="reconnect-close" class="button button-quiet" type="button">Cancel</button>
+          <button id="reconnect-reboot" class="button button-reboot" type="button" hidden>Reboot device</button>
+          <button id="reconnect-confirm" class="button button-primary" type="button">Reconnect</button>
+        </div>
+      </dialog>
       <dialog id="reboot-dialog" aria-labelledby="reboot-dialog-title" aria-describedby="reboot-dialog-description">
         <h2 id="reboot-dialog-title">Reboot device?</h2>
         <p id="reboot-dialog-description">The modem and internet connection will be temporarily unavailable.</p>
@@ -184,8 +198,16 @@ const refreshButton = getElement<HTMLButtonElement>('#refresh-button');
 const signoutButton = getElement<HTMLButtonElement>('#signout-button');
 const serviceStatus = getElement<HTMLElement>('#service-status');
 const dataError = getElement<HTMLElement>('#data-error');
+const sessionWarning = getElement<HTMLElement>('#session-warning');
 const incidentList = getElement<HTMLUListElement>('#incident-list');
 const rangeCaption = getElement<HTMLElement>('#range-caption');
+const reconnectButton = getElement<HTMLButtonElement>('#reconnect-button');
+const reconnectDialog = getElement<HTMLDialogElement>('#reconnect-dialog');
+const reconnectConfirm = getElement<HTMLButtonElement>('#reconnect-confirm');
+const reconnectClose = getElement<HTMLButtonElement>('#reconnect-close');
+const reconnectReboot = getElement<HTMLButtonElement>('#reconnect-reboot');
+const reconnectOutput = getElement<HTMLElement>('#reconnect-output');
+const reconnectSuggestion = getElement<HTMLElement>('#reconnect-suggestion');
 const rebootButton = getElement<HTMLButtonElement>('#reboot-button');
 const rebootDialog = getElement<HTMLDialogElement>('#reboot-dialog');
 const rebootConfirm = getElement<HTMLButtonElement>('#reboot-confirm');
@@ -207,6 +229,7 @@ let warnedOutage = false;
 let hoveredMetric: string | null = null;
 let focusedMetric: string | null = null;
 let deviceInformationRevision: number | null = null;
+const tabSession = new TabSession(() => window.sessionStorage);
 
 const rangeLabels = new Map([
   [1, '1 hour'],
@@ -347,7 +370,7 @@ function openRebootDialog(outage: boolean): void {
 
 function updateOutageWarning(status: StatusResponse): void {
   if (status.internet_available === true) warnedOutage = false;
-  if (status.outage_warning && !warnedOutage && !rebootDialog.open) {
+  if (status.outage_warning && !warnedOutage && !rebootDialog.open && !reconnectDialog.open) {
     warnedOutage = true;
     openRebootDialog(true);
   }
@@ -555,6 +578,12 @@ function clearRefreshTimer(): void {
 }
 
 function showAuthPanel(message?: string): void {
+  let clearFailed = false;
+  try {
+    tabSession.clear();
+  } catch {
+    clearFailed = true;
+  }
   requestSequence += 1;
   client = null;
   retentionDays = null;
@@ -566,12 +595,19 @@ function showAuthPanel(message?: string): void {
   authPanel.hidden = false;
   refreshButton.hidden = true;
   signoutButton.hidden = true;
+  reconnectButton.hidden = true;
   rebootButton.hidden = true;
+  if (reconnectDialog.open) reconnectDialog.close();
   if (rebootDialog.open) rebootDialog.close();
   warnedOutage = false;
   deviceInformationRevision = null;
+  sessionWarning.hidden = true;
   tokenInput.value = '';
-  if (message) showAuthError(message);
+  if (clearFailed) {
+    showAuthError(
+      `${message ? `${message} ` : ''}The browser could not clear the saved token. Close this tab and clear site data.`,
+    );
+  } else if (message) showAuthError(message);
   else {
     authError.hidden = true;
     authError.textContent = '';
@@ -602,6 +638,12 @@ async function loadDashboard(): Promise<void> {
   try {
     const status = await activeClient.getStatus();
     if (sequence !== requestSequence || activeClient !== client) return;
+    try {
+      tabSession.confirm();
+    } catch {
+      sessionWarning.textContent = 'The browser could not save the session. You may need to enter the token again after a reload.';
+      sessionWarning.hidden = false;
+    }
     const available = availableRanges(status.retention_days);
     if (retentionDays === null || !available.includes(rangeHours)) {
       rangeHours = selectDefaultRange(status.retention_days);
@@ -664,21 +706,18 @@ async function loadDashboard(): Promise<void> {
   }
 }
 
-tokenForm.addEventListener('submit', (event) => {
-  event.preventDefault();
-  const token = tokenInput.value;
-  if (!token.trim()) {
-    showAuthError('Enter your API token to connect.');
-    return;
-  }
+function connect(token: string): void {
   authError.hidden = true;
   authError.textContent = '';
+  sessionWarning.hidden = true;
+  tabSession.begin(token);
   client = new ApiClient(token);
   tokenInput.value = '';
   authPanel.hidden = true;
   dashboard.hidden = false;
   refreshButton.hidden = false;
   signoutButton.hidden = false;
+  reconnectButton.hidden = false;
   rebootButton.hidden = false;
   updateRangeControls();
   void loadDashboard();
@@ -686,10 +725,73 @@ tokenForm.addEventListener('submit', (event) => {
   refreshTimer = window.setInterval(() => {
     if (document.visibilityState === 'visible') void loadDashboard();
   }, 30_000);
+}
+
+tokenForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const token = tokenInput.value;
+  if (!token.trim()) {
+    showAuthError('Enter your API token to connect.');
+    return;
+  }
+  connect(token);
 });
 
 refreshButton.addEventListener('click', () => void loadDashboard());
 signoutButton.addEventListener('click', () => showAuthPanel());
+reconnectButton.addEventListener('click', () => {
+  if (reconnectDialog.open || rebootDialog.open) return;
+  reconnectOutput.textContent = '';
+  reconnectSuggestion.hidden = true;
+  reconnectReboot.hidden = true;
+  reconnectConfirm.hidden = false;
+  reconnectClose.textContent = 'Cancel';
+  reconnectDialog.showModal();
+});
+reconnectClose.addEventListener('click', () => reconnectDialog.close());
+reconnectDialog.addEventListener('cancel', (event) => {
+  if (reconnectConfirm.disabled) event.preventDefault();
+});
+reconnectReboot.addEventListener('click', () => {
+  reconnectDialog.close();
+  openRebootDialog(false);
+});
+reconnectConfirm.addEventListener('click', async () => {
+  const activeClient = client;
+  if (!activeClient) return;
+  reconnectConfirm.disabled = true;
+  reconnectClose.disabled = true;
+  reconnectReboot.hidden = true;
+  reconnectSuggestion.hidden = true;
+  reconnectOutput.textContent = 'Sending request to the modem…';
+  try {
+    await activeClient.reconnect();
+    if (activeClient !== client) return;
+    reconnectOutput.textContent = 'Modem response: OK. The request was accepted; network recovery is not yet confirmed.';
+    reconnectConfirm.hidden = true;
+  } catch (error) {
+    if (activeClient !== client) return;
+    if (error instanceof ApiError && error.status === 401) {
+      handleApiError(error);
+      return;
+    }
+    reconnectOutput.textContent = error instanceof ApiError && error.status === 501
+      ? 'The modem does not support this reconnect request.'
+      : error instanceof ApiError && error.status === 409
+        ? 'Another modem action is already in progress.'
+        : error instanceof ApiError && error.status === 0
+          ? 'The service could not be reached. The outcome is unknown; check the connection before retrying.'
+          : 'The reconnect request failed or the modem returned an unexpected response.';
+    if (!(error instanceof ApiError && error.status === 409)) {
+      reconnectSuggestion.hidden = false;
+      reconnectReboot.hidden = false;
+    }
+  } finally {
+    reconnectConfirm.disabled = false;
+    reconnectClose.disabled = false;
+    reconnectClose.textContent = 'Close';
+  }
+});
 rebootButton.addEventListener('click', () => openRebootDialog(false));
 rebootCancel.addEventListener('click', () => rebootDialog.close());
 rebootDialog.addEventListener('cancel', (event) => {
@@ -789,3 +891,10 @@ window.addEventListener('beforeunload', () => {
   clearRefreshTimer();
   chartController?.dispose();
 });
+
+try {
+  const token = tabSession.restore();
+  if (token) connect(token);
+} catch {
+  showAuthError('The browser could not access the tab session. You may need to enter the token again after a reload.');
+}

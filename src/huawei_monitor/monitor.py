@@ -49,6 +49,10 @@ _DYNAMIC_INFORMATION_FIELDS = {
 }
 
 
+class ModemActionInProgress(RuntimeError):
+    pass
+
+
 def _log_unexpected_failure(operation: str, error: Exception) -> None:
     stack = "".join(traceback.format_tb(error.__traceback__))
     _LOGGER.error("Unexpected %s failure\n%s", operation, stack)
@@ -81,7 +85,7 @@ class Monitor:
         self._device_info_last_read: datetime | None = None
         self._modem_was_reachable = False
         self.modem_lock = asyncio.Lock()
-        self._reboot_lock = asyncio.Lock()
+        self._action_lock = asyncio.Lock()
         self._traffic_day: date | None = None
 
     @property
@@ -95,11 +99,18 @@ class Monitor:
         self._health_issues.discard(component)
 
     async def reboot(self) -> None:
-        if self._reboot_lock.locked():
-            raise RuntimeError("reboot already in progress")
-        async with self._reboot_lock:
+        if self._action_lock.locked():
+            raise ModemActionInProgress("modem action already in progress")
+        async with self._action_lock:
             async with self.modem_lock:
                 await asyncio.to_thread(self.modem_reader.reboot)
+
+    async def reconnect(self) -> None:
+        if self._action_lock.locked():
+            raise ModemActionInProgress("modem action already in progress")
+        async with self._action_lock:
+            async with self.modem_lock:
+                await asyncio.to_thread(self.modem_reader.reconnect)
 
     async def run_modem_poll(self) -> SampleRecord:
         try:
