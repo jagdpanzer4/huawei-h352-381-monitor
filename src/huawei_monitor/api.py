@@ -46,6 +46,7 @@ class StatusResponse(APIModel):
     last_sample_at: datetime | None
     metrics: dict[str, MetricValue]
     retention_days: int
+    sample_interval_seconds: int
     probe_interval_seconds: int
     outage_warning: bool
 
@@ -400,6 +401,7 @@ def create_app(
             last_sample_at=sample.timestamp if sample else None,
             metrics=_safe_metrics(sample.metrics, request.app.state.settings) if sample else {},
             retention_days=_effective_retention_days(request),
+            sample_interval_seconds=request.app.state.settings.sample_interval_seconds,
             probe_interval_seconds=request.app.state.settings.probe_interval_seconds,
             outage_warning=await request.app.state.database.has_recent_probe_outage(
                 request.app.state.settings.probe_interval_seconds

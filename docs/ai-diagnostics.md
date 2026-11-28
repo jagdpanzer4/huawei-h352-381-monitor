@@ -17,9 +17,10 @@ should use the same origin as the dashboard.
 ## Workflow
 
 1. Read `/api/v1/status`: `modem_reachable`, `internet_available`,
-   `last_sample_at`, current `metrics`, effective `retention_days`, and
-   `probe_interval_seconds`. Null means unknown, not failure; a latest result
-   can be stale. Use `/healthz` to check collector health separately.
+   `last_sample_at`, current `metrics`, effective `retention_days`,
+   `sample_interval_seconds`, and `probe_interval_seconds`. Null means
+   unknown, not failure; a latest result can be stale. Use `/healthz` to
+   check collector health separately.
 2. Select a bounded UTC interval around an incident, within
    `retention_days`, with `start` before `end` and `end` no later than now.
    Supply ISO-8601 timestamps with `Z` or `+00:00`. The range endpoints

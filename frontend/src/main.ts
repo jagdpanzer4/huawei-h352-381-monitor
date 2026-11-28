@@ -4,6 +4,7 @@ import {
   buildTelemetrySnapshot,
   formatDeviceUptime,
   formatTrafficAmount,
+  isSnapshotStale,
   renderDashboardCharts,
   transformDashboardData,
   type DashboardChartController,
@@ -229,6 +230,8 @@ let warnedOutage = false;
 let hoveredMetric: string | null = null;
 let focusedMetric: string | null = null;
 let deviceInformationRevision: number | null = null;
+let lastSnapshotStatus: StatusResponse | null = null;
+let lastSnapshotMetrics: SnapshotMetric[] = [];
 const tabSession = new TabSession(() => window.sessionStorage);
 
 const rangeLabels = new Map([
@@ -277,6 +280,10 @@ function renderStatus(status: StatusResponse, metrics: SnapshotMetric[]): void {
   getElement('#last-sample').textContent = status.last_sample_at
     ? `Latest sample · ${localDateTime(status.last_sample_at)}`
     : 'No telemetry sample has been recorded yet';
+  renderRadioSnapshot(status, metrics);
+}
+
+function renderRadioSnapshot(status: StatusResponse, metrics: SnapshotMetric[]): void {
   const snapshot = getElement('#signal-snapshot');
   snapshot.replaceChildren();
   if (metrics.length === 0) {
@@ -299,13 +306,21 @@ function renderStatus(status: StatusResponse, metrics: SnapshotMetric[]): void {
     typical: 'Typical',
     'below-typical': 'Below typical',
   };
+  const nowMs = Date.now();
   for (const metric of metrics) {
+    const stale = isSnapshotStale(
+      metric.timestamp, status.last_sample_at, status.sample_interval_seconds, nowMs,
+    );
+    const measuredAt = new Date(metric.timestamp).toLocaleString(undefined, {
+      dateStyle: 'short',
+      timeStyle: 'medium',
+    });
     const item = document.createElement('div');
     item.className = 'snapshot-metric';
     item.setAttribute('role', 'group');
     item.setAttribute(
       'aria-label',
-      `${metric.label}: latest value ${metric.value} ${metric.unit}; trend ${trendLabels[metric.trend]}; relative level ${levelLabels[metric.level]}`,
+      `${metric.label}: latest value ${metric.value} ${metric.unit}; measured ${measuredAt}; ${stale ? 'stale' : 'current'}; trend ${trendLabels[metric.trend]}; relative level ${levelLabels[metric.level]}`,
     );
     const label = document.createElement('span');
     label.className = 'snapshot-label';
@@ -318,7 +333,10 @@ function renderStatus(status: StatusResponse, metrics: SnapshotMetric[]): void {
     const level = document.createElement('span');
     level.className = 'snapshot-level';
     level.textContent = levelLabels[metric.level];
-    item.append(label, number, trend, level);
+    const timestamp = document.createElement('span');
+    timestamp.className = stale ? 'snapshot-timestamp snapshot-stale' : 'snapshot-timestamp';
+    timestamp.textContent = `${stale ? 'Stale · ' : 'Measured · '}${measuredAt}`;
+    item.append(label, number, trend, level, timestamp);
     snapshot.append(item);
   }
 }
@@ -601,6 +619,8 @@ function showAuthPanel(message?: string): void {
   if (rebootDialog.open) rebootDialog.close();
   warnedOutage = false;
   deviceInformationRevision = null;
+  lastSnapshotStatus = null;
+  lastSnapshotMetrics = [];
   sessionWarning.hidden = true;
   tokenInput.value = '';
   if (clearFailed) {
@@ -673,12 +693,11 @@ async function loadDashboard(): Promise<void> {
       }
     }
     currentChartData = chartData;
-    renderStatus(
-      status,
-      buildTelemetrySnapshot(
-        chartData.telemetryMetrics.filter((metric) => metric.group === 'radio'),
-      ),
+    lastSnapshotStatus = status;
+    lastSnapshotMetrics = buildTelemetrySnapshot(
+      chartData.telemetryMetrics.filter((metric) => metric.group === 'radio'),
     );
+    renderStatus(status, lastSnapshotMetrics);
     renderIncidents(incidents);
     renderTraffic(traffic);
     renderDeviceInformation(deviceInformation);
@@ -723,7 +742,10 @@ function connect(token: string): void {
   void loadDashboard();
   clearRefreshTimer();
   refreshTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') void loadDashboard();
+    if (document.visibilityState === 'visible') {
+      if (lastSnapshotStatus) renderRadioSnapshot(lastSnapshotStatus, lastSnapshotMetrics);
+      void loadDashboard();
+    }
   }, 30_000);
 }
 

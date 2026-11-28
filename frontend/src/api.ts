@@ -6,6 +6,7 @@ export interface StatusResponse {
   last_sample_at: string | null;
   metrics: Record<string, MetricValue>;
   retention_days: number;
+  sample_interval_seconds: number;
   probe_interval_seconds: number;
   outage_warning: boolean;
 }

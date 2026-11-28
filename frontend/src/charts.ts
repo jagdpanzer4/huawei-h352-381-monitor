@@ -61,6 +61,7 @@ export interface SnapshotMetric {
   key: string;
   label: string;
   value: number;
+  timestamp: string;
   unit: string;
   trend: MetricTrend;
   level: MetricLevel;
@@ -550,6 +551,7 @@ export function buildTelemetrySnapshot(
       key: metric.key,
       label: metric.label,
       value: latestValue,
+      timestamp: orderedPoints[orderedPoints.length - 1][0],
       unit: metric.unit,
       trend: classifyTrend(values, metric.direction),
       level: latestQuality >= 80
@@ -559,6 +561,20 @@ export function buildTelemetrySnapshot(
           : 'typical',
     }];
   });
+}
+
+export function isSnapshotStale(
+  timestamp: string,
+  latestSampleAt: string | null,
+  sampleIntervalSeconds: number,
+  nowMs: number,
+): boolean {
+  const measuredAt = Date.parse(timestamp);
+  const latestAt = latestSampleAt === null ? NaN : Date.parse(latestSampleAt);
+  return !Number.isFinite(measuredAt) || !Number.isFinite(latestAt) ||
+    !Number.isFinite(sampleIntervalSeconds) || sampleIntervalSeconds <= 0 ||
+    !Number.isFinite(nowMs) || measuredAt < latestAt ||
+    nowMs - measuredAt > sampleIntervalSeconds * 2_000;
 }
 
 function localTimeLabel(value: number | string | Date): string {

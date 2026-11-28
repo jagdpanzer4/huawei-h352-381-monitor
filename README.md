@@ -166,8 +166,10 @@ After connecting with the API token:
 - **Modem link** shows local reachability and device uptime. **Internet** shows
   probe status and download/upload totals for today and this month.
 - **Radio snapshot** shows the latest available variable radio metrics and
-  their trends. Colors and levels are relative to the selected history, not
-  absolute signal-quality thresholds. The radio help explains the metrics.
+  their trends, with each reading's timestamp. A reading is marked **Stale**
+  if it is missing from the latest modem sample or older than two configured
+  sampling intervals. Colors and levels are relative to the selected history,
+  not absolute signal-quality thresholds. The radio help explains the metrics.
 - **Device information** shows basic modem details separately from telemetry;
   changed details can be acknowledged.
 - **Telemetry** offers 1-hour to 30-day ranges and separate radio and transfer

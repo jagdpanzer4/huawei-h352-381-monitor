@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildReachabilityLanes,
   buildTelemetrySnapshot,
+  isSnapshotStale,
   buildTelemetryChartSeries,
   formatTelemetryValue,
   telemetryLineStyle,
@@ -15,6 +16,39 @@ import {
   type TelemetryMetric,
   type TelemetryPoint,
 } from '../../frontend/src/charts';
+
+describe('radio snapshot freshness', () => {
+  const metric: TelemetryMetric = {
+    key: 'device.signal.rsrp', label: 'RSRP', group: 'radio',
+    unit: 'dBm', direction: 'higher',
+    data: [
+      ['2026-11-28T10:18:00Z', -95],
+      ['2026-11-28T10:19:00Z', null],
+    ],
+  };
+
+  it('keeps the timestamp of the last valid radio reading', () => {
+    const snapshot = buildTelemetrySnapshot([metric])[0];
+    expect(snapshot.value).toBe(-95);
+    expect(snapshot.timestamp).toBe('2026-11-28T10:18:00Z');
+  });
+
+  it('marks a value stale when the latest sample lacks it', () => {
+    const snapshot = buildTelemetrySnapshot([metric])[0];
+    expect(isSnapshotStale(snapshot.timestamp, '2026-11-28T10:19:00Z', 60,
+      Date.parse('2026-11-28T10:19:30Z'))).toBe(true);
+  });
+
+  it('marks old, missing or invalid timestamps stale, but respects the interval boundary', () => {
+    const timestamp = '2026-11-28T10:18:00Z';
+    const now = Date.parse(timestamp);
+    expect(isSnapshotStale(timestamp, timestamp, 60, now + 120_000)).toBe(false);
+    expect(isSnapshotStale(timestamp, timestamp, 60, now + 120_001)).toBe(true);
+    expect(isSnapshotStale(timestamp, null, 60, now)).toBe(true);
+    expect(isSnapshotStale(timestamp, 'invalid', 60, now)).toBe(true);
+    expect(isSnapshotStale('invalid', timestamp, 60, now)).toBe(true);
+  });
+});
 
 describe('daily traffic volume', () => {
   it('creates download and upload series, preserves partial state and breaks at midnight', () => {

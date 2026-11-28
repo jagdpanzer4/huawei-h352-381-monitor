@@ -644,6 +644,17 @@ dialog .form-error {
   font-family: inherit;
 }
 
+.snapshot-timestamp {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.snapshot-stale {
+  color: #ffb765;
+  font-weight: 600;
+}
+
 .panel {
   margin-bottom: 17px;
   padding: 21px 23px 17px;
