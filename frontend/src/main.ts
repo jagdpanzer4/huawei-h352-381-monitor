@@ -22,9 +22,9 @@ if (!app) throw new Error('Dashboard root is missing.');
 app.innerHTML = `
   <main class="shell">
     <header class="topbar">
-      <a class="brand" href="#" aria-label="Linkwatch dashboard">
+      <a class="brand" href="#" aria-label="Huiwatch dashboard">
         <span class="brand-mark" aria-hidden="true"><span></span></span>
-        <span class="brand-copy"><strong>LINKWATCH</strong><small>LOCAL NETWORK MONITOR</small></span>
+        <span class="brand-copy"><strong>HUIWATCH</strong><small>LOCAL NETWORK MONITOR</small></span>
       </a>
       <div class="topbar-actions">
         <span class="local-indicator"><span aria-hidden="true"></span> PRIVATE LAN</span>
@@ -159,7 +159,7 @@ app.innerHTML = `
         <ul id="incident-list" class="incident-list" aria-live="polite"></ul>
       </section>
 
-      <footer class="page-footer"><span>LINKWATCH</span><span>Data remains on your local network</span></footer>
+      <footer class="page-footer"><span>HUIWATCH</span><span>Created by : JagdPanzer ad. 2026</span><span>Data remains on your local network</span></footer>
       <dialog id="reconnect-dialog" aria-labelledby="reconnect-dialog-title" aria-describedby="reconnect-dialog-description">
         <h2 id="reconnect-dialog-title">Reconnect network?</h2>
         <p id="reconnect-dialog-description">The connection may be temporarily unavailable. The current network selection will not be changed.</p>

@@ -2,7 +2,7 @@
 
 Local monitoring for a Huawei H352-381 5G CPE. The service records modem
 measurements, independent connectivity checks, and outage incidents in SQLite.
-The Linkwatch dashboard visualizes radio and transfer history, availability
+The Huiwatch dashboard visualizes radio and transfer history, availability
 and traffic volumes. It runs locally and can suggest a modem reboot after an
 outage; reconnect and reboot actions require explicit user confirmation.
 

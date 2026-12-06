@@ -967,6 +967,7 @@ dialog .form-error {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
+  gap: 12px;
   padding: 13px 3px;
   color: var(--soft);
   font-family: ui-monospace, monospace;
@@ -1106,7 +1107,6 @@ dialog .form-error {
   }
 
   .page-footer {
-    gap: 12px;
     font-size: 8px;
   }
 }
