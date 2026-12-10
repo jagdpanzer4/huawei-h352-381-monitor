@@ -1,10 +1,16 @@
 # Huawei H352-381 Stability Monitor
 
-Local monitoring for a Huawei H352-381 5G CPE. The service records modem
+## Why I decided to create this app?
+
+After houndreds of useless messages exchanged with my data carrier, trying to diagnose my issues with 5G modem (losing connection with network), I decided to collect the data by myself, because (tfu!) huawei is not allowing to downlad the logs from device.... (most probably, it;s for Chinese spies only... :))  
+
+This app is simple, local monitoring solution for a Huawei H352-381 5G CPE. The service records modem
 measurements, independent connectivity checks, and outage incidents in SQLite.
 The Huiwatch dashboard visualizes radio and transfer history, availability
 and traffic volumes. It runs locally and can suggest a modem reboot after an
 outage; reconnect and reboot actions require explicit user confirmation.
+
+![HUIWATCH App screen](docs/huiwatch.jpg)
 
 ## Installation with Docker
 
